@@ -287,6 +287,8 @@ export function parseAmount(raw) {
   let neg = /^\(.*\)$/.test(s) || /-/.test(s.replace(/e-\d/i, ''));
   s = s.replace(/[^\d.,]/g, '');
   if (!s) return null;
+  // A single separator followed by exactly 3 digits is a thousands separator: 5.300 = 5300, 1,500 = 1500
+  if (/^\d{1,3}[.,]\d{3}$/.test(s)) { const v = parseFloat(s.replace(/[.,]/, '')); return neg ? -v : v; }
   const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
   if (lc > ld) s = s.replace(/\./g, '').replace(',', '.');           // 1.234,56
   else if (ld > lc) s = s.replace(/,/g, '');                           // 1,234.56

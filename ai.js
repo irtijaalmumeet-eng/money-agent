@@ -1,6 +1,6 @@
 // AI assistant: Claude runs on the server (Supabase Edge Function); every number it uses
 // comes from these tools, which compute exact figures from the user's own database rows.
-import { sb, state, findCategory, V, findWs, wsName, writeWs } from './store.js';
+import { sb, state, findCategory, V, findWs, wsName, writeWs, partnerName } from './store.js';
 import { AI_FUNCTION } from './config.js';
 import * as F from './finance.js';
 import { getCurrency } from './fmt.js';
@@ -26,6 +26,7 @@ function summary(from, to, d) {
     best_earning_day: s.bestEarningDay, most_expensive_day: s.mostExpensiveDay,
     expense_by_category: s.expenseByCategory, income_by_category: s.incomeByCategory, income_by_source: s.incomeBySource,
     expense_by_payment_method: s.expenseByPaymentMethod,
+    expense_by_partner: (() => { const m = new Map(); for (const t of d.txs) if (t.type === 'expense' && F.inRange(t, from, to)) { const k = partnerName(t.partner_id) || 'Not on a partner'; m.set(k, (m.get(k) || 0) + F.toCents(t.amount)); } return [...m].map(([name, c]) => ({ name, amount: F.fromCents(c) })); })(),
     totals_per_day: s.byDay.length > 62 ? 'omitted (range too long); ask for a shorter range' : s.byDay,
     note: s.count === 0 ? 'No transactions recorded in this period.' : undefined,
   };
@@ -52,7 +53,7 @@ export const TOOL_IMPL = {
     const limit = Math.min(200, Math.max(1, i.limit || 50));
     return {
       profile: d.label, matching: rows.length, total_amount: F.fromCents(total),
-      rows: rows.slice(0, limit).map((t) => ({ profile: wsName(t.workspace_id), date: F.dayKey(t.occurred_at), time: new Date(t.occurred_at).toTimeString().slice(0, 5), description: t.description, amount: Number(t.amount), type: t.type, category: (state.catMap.get(t.category_id) || {}).name || null, payment_method: t.payment_method, notes: t.notes })),
+      rows: rows.slice(0, limit).map((t) => ({ profile: wsName(t.workspace_id), partner: partnerName(t.partner_id) || null, date: F.dayKey(t.occurred_at), time: new Date(t.occurred_at).toTimeString().slice(0, 5), description: t.description, amount: Number(t.amount), type: t.type, category: (state.catMap.get(t.category_id) || {}).name || null, payment_method: t.payment_method, notes: t.notes })),
       truncated: rows.length > limit,
     };
   },

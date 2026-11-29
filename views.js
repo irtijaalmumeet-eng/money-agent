@@ -1,11 +1,11 @@
 // All dashboard pages. Every figure is computed by finance.js from the rows loaded in store.js.
-import { state, V, ownWs, isShared, readOnly, wsName, writeWs, addWorkspace, updateWorkspace, deleteWorkspace, addMember, removeMember, insertTransactions, addTransactions, findCategory, addInvestment, updateInvestment, deleteInvestment, addInvestmentTx, deleteInvestmentTx, setInvestmentPrice,
+import { state, V, ownWs, isShared, readOnly, wsName, writeWs, partnersOf, partnerName, addPartner, renamePartner, deletePartner, addWorkspace, updateWorkspace, deleteWorkspace, addMember, removeMember, insertTransactions, addTransactions, findCategory, addInvestment, updateInvestment, deleteInvestment, addInvestmentTx, deleteInvestmentTx, setInvestmentPrice,
   setBudget, saveGoal, deleteGoal, saveRecurring, deleteRecurring, updateProfile, addCategory, renameCategory, deleteCategory, deleteSource,
   createImport, finishImport, undoImport, deleteAllMyData, updatePassword } from './store.js';
 import * as F from './finance.js';
 import { money, signedMoney, pct, plainPct, num, date, dateLong, dateShort, time, monthName, monthShort, esc, TYPE_LABEL, ASSET_LABEL, SOURCE_LABEL, PAYMENT_METHODS, currencySymbol, CURRENCIES } from './fmt.js';
 import { icon, chart, C, PALETTE, modal, toast, toastError, busy, confirmDialog, download, toCSV } from './ui.js';
-import { txForm, removeTx, ui as appUi, setTheme, render, isAdmin } from './app.js';
+import { txForm, removeTx, ui as appUi, setTheme, render, isAdmin, parseQuick, quickSave, guessCategory, detectPartner } from './app.js';
 import { ask, draftsFromProposal } from './ai.js';
 
 // ================= shared helpers =================
@@ -52,7 +52,7 @@ function txRows(rows, { group = true, actions = true } = {}) {
     const cls = t.type === 'income' ? 'pos' : t.type === 'expense' ? 'neg' : '';
     html += `<tr data-id="${t.id}">
       <td class="hide-m small mute" style="white-space:nowrap">${date(t.occurred_at)}<br>${time(t.occurred_at)}</td>
-      <td><div class="desc">${esc(t.description)}<small>${esc([catName(t.category_id) || (t.type === 'income' || t.type === 'expense' ? 'No category' : TYPE_LABEL[t.type]), t.payment_method, t.income_source_name, t.notes].filter(Boolean).join(' · '))}</small></div></td>
+      <td><div class="desc">${esc(t.description)}<small>${esc([catName(t.category_id) || (t.type === 'income' || t.type === 'expense' ? 'No category' : TYPE_LABEL[t.type]), t.partner_id ? 'on ' + partnerName(t.partner_id) : '', state.ws === 'all' ? wsName(t.workspace_id) : '', t.payment_method, t.income_source_name, t.notes].filter(Boolean).join(' · '))}</small></div></td>
       <td class="hide-m">${esc(catName(t.category_id) || '—')}</td>
       <td class="hide-m small">${esc(t.payment_method || '—')}</td>
       <td class="hide-m"><span class="badge ${t.type === 'income' ? 'income' : t.type === 'expense' ? 'expense' : ''}">${TYPE_LABEL[t.type]}</span>${t.source !== 'manual' ? ` <span class="badge">${SOURCE_LABEL[t.source] || t.source}</span>` : ''}</td>
@@ -95,22 +95,23 @@ function proposalCard(drafts, onDone) {
   });
   return wrap;
 }
+let quickPartner = null;
 function quickAdd(container) {
-  container.innerHTML = `<form class="quick" id="qa">${icon('sparkle')}<input type="text" id="qaIn" maxlength="300" placeholder="Tell me: “I spent €35 on groceries today” or “I earned €150 from my online store”" aria-label="Describe a transaction"><button class="btn primary sm" type="submit">${icon('send')}</button></form><div id="qaOut" style="margin-top:10px;display:grid;gap:8px"></div>`;
+  const wsId = writeWs(); const plist = state.ws !== 'all' ? partnersOf(wsId) : [];
+  if (quickPartner && !plist.some((p) => p.id === quickPartner)) quickPartner = null;
+  container.innerHTML = `<form class="quick" id="qa">${icon('plus')}<input type="text" id="qaIn" maxlength="300" autocomplete="off" placeholder="5300 Facebook ads  ·  +8000 Daraz order for income" aria-label="Amount and what for"><button class="btn primary sm" type="submit" aria-label="Save">${icon('check')}</button></form>
+    ${plist.length ? `<div class="chips" id="qaP" style="margin-top:8px"><span class="note" style="align-self:center">Expense on:</span><button type="button" class="chip ${!quickPartner ? 'on' : ''}" data-p="">Business</button>${plist.map((p) => `<button type="button" class="chip ${quickPartner === p.id ? 'on' : ''}" data-p="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+    <div id="qaOut" class="note" style="margin-top:6px;min-height:1.2em"></div>`;
   const f = container.querySelector('#qa'), out = container.querySelector('#qaOut');
+  container.querySelectorAll('#qaP [data-p]').forEach((b) => b.onclick = () => { quickPartner = b.dataset.p || null; container.querySelectorAll('#qaP [data-p]').forEach((x) => x.classList.toggle('on', x === b)); hint(); f.qaIn.focus(); });
+  const hint = () => { const q = parseQuick(f.qaIn.value); const c = q && q.description ? guessCategory(q.description, q.type) : null;
+    const pn = q && q.type === 'expense' ? (quickPartner ? partnerName(quickPartner) : (detectPartner(q.description, writeWs()) || {}).name) : '';
+    out.textContent = !f.qaIn.value.trim() ? '' : q && q.description ? `Will save: ${q.type === 'income' ? 'income' : 'expense'} ${money(q.amount)} · ${q.description}${c ? ' · ' + c.name : ''}${pn ? ' · on ' + pn : ''} · ${wsName(writeWs())} · now` : 'Type the amount, then what it was for.'; };
+  f.qaIn.oninput = hint;
   f.onsubmit = async (e) => {
     e.preventDefault(); const text = f.qaIn.value.trim(); if (!text) return;
-    const btn = f.querySelector('button'); out.innerHTML = '<span class="note">Reading your message…</span>';
-    try {
-      const r = await busy(btn, () => ask([], 'Log this transaction (do not answer questions, just propose it): ' + text));
-      out.innerHTML = '';
-      if (r.proposals.length) { f.qaIn.value = ''; out.appendChild(proposalCard(r.proposals)); }
-      else out.innerHTML = `<span class="note">${esc(r.text || 'I could not find a transaction in that. Try “spent 20 on lunch”.')}</span>`;
-    } catch (err) {
-      out.innerHTML = `<span class="note">AI is unavailable (${esc(err.message)}). Opening the form instead.</span>`;
-      const amt = F.parseAmount((text.match(/\d[\d.,]*/) || [''])[0]);
-      txForm(null, { type: /earn|got paid|income|received|salary|guadagn|incass/i.test(text) ? 'income' : 'expense', amount: amt ? Math.abs(amt) : '', description: text.slice(0, 80) });
-    }
+    try { await busy(f.querySelector('button'), () => quickSave(text, quickPartner)); f.qaIn.value = ''; out.textContent = ''; const el = document.getElementById('qaIn'); if (el) el.focus(); }
+    catch (err) { out.textContent = err.message; }
   };
 }
 
@@ -179,7 +180,7 @@ const wsSelect = (sel) => `<label class="field">Profile<select name="workspace_i
 export { wsSelect };
 
 // ================= TRANSACTIONS =================
-const txFilter = { from: null, to: null, type: '', cat: '', pay: '', q: '', limit: 200 };
+const txFilter = { from: null, to: null, type: '', cat: '', pay: '', q: '', partner: '', limit: 200 };
 function transactions(page) {
   if (!txFilter.from) { const M = monthCtx(today().slice(0, 7)); txFilter.from = M.from; txFilter.to = M.to; }
   const f = txFilter;
@@ -187,6 +188,8 @@ function transactions(page) {
   if (f.type) rows = rows.filter((t) => t.type === f.type);
   if (f.cat) rows = rows.filter((t) => t.category_id === f.cat);
   if (f.pay) rows = rows.filter((t) => (t.payment_method || '') === f.pay);
+  const plist = V().partners; if (f.partner && f.partner !== 'none' && !plist.some((p) => p.id === f.partner)) f.partner = '';
+  if (f.partner === 'none') rows = rows.filter((t) => t.type === 'expense' && !t.partner_id); else if (f.partner) rows = rows.filter((t) => t.partner_id === f.partner);
   if (f.q) { const q = f.q.toLowerCase(); rows = rows.filter((t) => `${t.description} ${t.notes || ''} ${catName(t.category_id)} ${t.income_source_name || ''}`.toLowerCase().includes(q)); }
   const inc = rows.reduce((a, t) => a + (t.type === 'income' ? F.toCents(t.amount) : 0), 0), exp = rows.reduce((a, t) => a + (t.type === 'expense' ? F.toCents(t.amount) : 0), 0);
   const pays = [...new Set(V().txs.map((t) => t.payment_method).filter(Boolean))].sort();
@@ -198,10 +201,11 @@ function transactions(page) {
       <label class="field">Type<select id="fType"><option value="">All</option>${Object.entries(TYPE_LABEL).map(([k, l]) => `<option value="${k}" ${f.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field">Category<select id="fCat"><option value="">All</option>${state.cats.map((c) => `<option value="${c.id}" ${f.cat === c.id ? 'selected' : ''}>${esc(c.name)}${c.kind === 'income' ? ' (income)' : ''}</option>`).join('')}</select></label>
       <label class="field">Payment<select id="fPay"><option value="">All</option>${pays.map((p) => `<option ${f.pay === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
+      ${plist.length ? `<label class="field">Partner<select id="fPartner"><option value="">All</option><option value="none" ${f.partner === 'none' ? 'selected' : ''}>Business (no partner)</option>${plist.map((p) => `<option value="${p.id}" ${f.partner === p.id ? 'selected' : ''}>${esc(p.name)}${state.ws === 'all' ? ' · ' + esc(wsName(p.workspace_id)) : ''}</option>`).join('')}</select></label>` : ''}
       <label class="field" style="flex:1 1 180px">Search<input type="search" id="fQ" value="${esc(f.q)}" placeholder="Description, notes…"></label>
       <div class="seg" id="fQuick"><button data-q="today">Today</button><button data-q="week">This week</button><button data-q="month">This month</button><button data-q="year">This year</button><button data-q="all">All</button></div>
     </div></div>
-    <div class="card"><div class="card-head"><div><h2>${rows.length} transaction${rows.length === 1 ? '' : 's'}</h2><p><span class="pos">In ${money(inc / 100)}</span> · <span class="neg">Out ${money(exp / 100)}</span> · Net <b class="${plCls(inc - exp)}">${signedMoney((inc - exp) / 100)}</b></p></div>
+    <div class="card"><div class="card-head"><div><h2>${rows.length} transaction${rows.length === 1 ? '' : 's'}${f.partner && f.partner !== 'none' ? ' on ' + esc(partnerName(f.partner)) : f.partner === 'none' ? ' (business, no partner)' : ''}</h2><p><span class="pos">In ${money(inc / 100)}</span> · <span class="neg">Out ${money(exp / 100)}</span> · Net <b class="${plCls(inc - exp)}">${signedMoney((inc - exp) / 100)}</b></p></div>
       <div class="row no-print no-ro"><a class="btn sm" href="#settings" id="goImport">${icon('upload')}Import CSV</a><button class="btn sm" id="exp">${icon('download')}Export CSV</button><button class="btn sm primary" id="add">${icon('plus')}Add</button></div></div>
       ${rows.length ? txRows(rows.slice(0, f.limit)) : empty('No transactions match', 'Change the filters or add a transaction.')}
       ${rows.length > f.limit ? `<div style="text-align:center;margin-top:12px"><button class="btn" id="more">Show ${Math.min(200, rows.length - f.limit)} more</button></div>` : ''}
@@ -213,6 +217,7 @@ function transactions(page) {
   page.querySelector('#fType').onchange = (e) => set('type', e.target.value);
   page.querySelector('#fCat').onchange = (e) => set('cat', e.target.value);
   page.querySelector('#fPay').onchange = (e) => set('pay', e.target.value);
+  const fp = page.querySelector('#fPartner'); if (fp) fp.onchange = (e) => set('partner', e.target.value);
   let qt; page.querySelector('#fQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { set('q', e.target.value); const el = document.getElementById('fQ'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }, 300); };
   page.querySelector('#fQuick').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; const d = today();
     const r = { today: { from: d, to: d }, week: F.weekRange(d), month: monthCtx(d.slice(0, 7)), year: F.yearRange(+d.slice(0, 4)), all: { from: null, to: null } }[b.dataset.q];
@@ -223,8 +228,8 @@ function transactions(page) {
   page.querySelector('#exp').onclick = () => { download(`transactions-${f.from || 'all'}-${f.to || ''}.csv`, txCSV(rows)); toast('CSV downloaded'); };
 }
 function txCSV(rows) {
-  return toCSV([['Date', 'Time', 'Description', 'Amount', 'Type', 'Category', 'Income source', 'Payment method', 'Notes', 'Source'],
-    ...rows.map((t) => [date(t.occurred_at), time(t.occurred_at), t.description, num(Number(t.amount), 2).replace(/\./g, ''), TYPE_LABEL[t.type], catName(t.category_id), t.income_source_name || '', t.payment_method || '', t.notes || '', SOURCE_LABEL[t.source] || t.source])]);
+  return toCSV([['Date', 'Time', 'Description', 'Amount', 'Type', 'Category', 'Partner', 'Profile', 'Income source', 'Payment method', 'Notes', 'Source'],
+    ...rows.map((t) => [date(t.occurred_at), time(t.occurred_at), t.description, num(Number(t.amount), 2).replace(/\./g, ''), TYPE_LABEL[t.type], catName(t.category_id), partnerName(t.partner_id), wsName(t.workspace_id), t.income_source_name || '', t.payment_method || '', t.notes || '', SOURCE_LABEL[t.source] || t.source])]);
 }
 
 // ================= INCOME =================
@@ -298,10 +303,17 @@ function expenses(page, u) {
         ${allCats.map((c, i) => { const bgt = catBud.get(c.name); const w = bgt ? Math.min(100, bgt.pct) : s.expenses ? c.amount / Math.max(...allCats.map((x) => x.amount), 1) * 100 : 0;
           return `<div class="bar-row" style="cursor:pointer" data-cat="${esc(c.name)}"><span><span class="dot" style="background:${catColor(c.name, i)}"></span>${esc(c.name)}${bgt ? ` <span class="badge ${bgt.status === 'over' ? 'expense' : bgt.status === 'warning' ? 'warn' : 'ok'}">${bgt.status === 'over' ? 'Over' : bgt.status === 'warning' ? '80%+' : 'On track'}</span>` : ''}</span>
             <span class="amt">${money(c.amount)}${bgt ? `<span class="mute" style="font-weight:500"> / ${money(bgt.target)}</span>` : ''}</span><div class="track"><i class="${bgt ? bgt.status : ''}" style="width:${w.toFixed(1)}%;${bgt ? '' : `background:${catColor(c.name, i)}`}"></i></div></div>`; }).join('')}</div>
+      ${V().partners.length ? `<div class="card"><div class="card-head"><div><h2>Expenses by partner</h2><p>${esc(M.label)} · tap a name to see their expenses</p></div></div>
+        ${(() => { const m = new Map(); for (const t of V().txs) if (t.type === 'expense' && F.inRange(t, M.from, M.to)) { const k = t.partner_id || ''; m.set(k, (m.get(k) || 0) + F.toCents(t.amount)); }
+          const rows = [...V().partners.map((p) => ({ id: p.id, name: p.name + (state.ws === 'all' ? ' · ' + wsName(p.workspace_id) : ''), amount: (m.get(p.id) || 0) / 100 })), { id: 'none', name: 'Business (no partner)', amount: (m.get('') || 0) / 100 }];
+          const max = Math.max(1, ...rows.map((r) => r.amount));
+          return rows.map((r, i) => `<div class="bar-row" style="cursor:pointer" data-partner="${r.id}"><span><span class="dot" style="background:${PALETTE[i % PALETTE.length]}"></span>${esc(r.name)}</span><span class="amt">${money(r.amount)}</span><div class="track"><i style="width:${(r.amount / max * 100).toFixed(1)}%;background:${PALETTE[i % PALETTE.length]}"></i></div></div>`).join('')
+            + `<div class="stat" style="margin-top:6px"><span><b>Total expenses</b></span><b>${money(s.expenses)}</b></div>`; })()}</div>` : ''}
       <div class="card"><div class="card-head"><h2>Payment methods</h2></div>
         ${s.expenseByPaymentMethod.length ? `<div class="stat-list">${s.expenseByPaymentMethod.map((x) => `<div class="stat"><span>${esc(x.name)}</span><b>${money(x.amount)}</b></div>`).join('')}</div>` : empty('Nothing yet', '')}</div>
     </div>`;
-  page.querySelectorAll('[data-cat]').forEach((el) => el.onclick = () => { const c = state.cats.find((x) => x.name === el.dataset.cat); Object.assign(txFilter, { from: M.from, to: M.to, type: 'expense', cat: c ? c.id : '', pay: '', q: '' }); location.hash = 'transactions'; });
+  page.querySelectorAll('[data-partner]').forEach((el) => el.onclick = () => { Object.assign(txFilter, { from: M.from, to: M.to, type: 'expense', cat: '', pay: '', q: '', partner: el.dataset.partner }); location.hash = 'transactions'; });
+  page.querySelectorAll('[data-cat]').forEach((el) => el.onclick = () => { const c = state.cats.find((x) => x.name === el.dataset.cat); Object.assign(txFilter, { from: M.from, to: M.to, type: 'expense', cat: c ? c.id : '', pay: '', q: '', partner: '' }); location.hash = 'transactions'; });
   const days = F.eachDay(M.from, M.to); const bd = new Map(s.byDay.map((x) => [x.date, x.expense]));
   chart('cTr', { type: 'bar', data: { labels: days.map((x) => +x.slice(8)), datasets: [
     { label: 'Spent', data: days.map((x) => bd.get(x) || 0), backgroundColor: C.neg(), borderRadius: 5, maxBarThickness: 16 },
@@ -551,12 +563,13 @@ function settings(page) {
   const mine = ownWs(), shared = state.workspaces.filter((w) => isShared(w.id));
   page.innerHTML = `${head('Settings', 'Profiles, sharing, data sources, categories and account')}
     <div class="card"><div class="card-head"><div><h2>Profiles</h2><p>Keep your personal money and each business separate. You are the admin of these profiles.</p></div><button class="btn primary sm" id="addWs">${icon('plus')}Add profile</button></div>
-      <div class="table-wrap"><table class="t"><thead><tr><th>Profile</th><th class="r">Opening balance</th><th class="r">Opening savings</th><th>Shared with</th><th></th></tr></thead><tbody>
+      <div class="table-wrap"><table class="t"><thead><tr><th>Profile</th><th>Partners</th><th class="r">Opening balance</th><th class="r">Opening savings</th><th>Shared with</th><th></th></tr></thead><tbody>
       ${mine.map((w) => { const m = state.members.filter((x) => x.workspace_id === w.id);
         return `<tr><td><span class="dot" style="background:${w.color || C.brand()}"></span><b>${esc(w.name)}</b> <span class="badge">${w.kind === 'personal' ? 'Personal' : 'Business'}</span></td>
+        <td class="small">${partnersOf(w.id).map((p) => esc(p.name)).join(', ') || '<span class="mute">—</span>'}</td>
         <td class="amt">${money(+w.opening_balance)}</td><td class="amt">${money(+w.opening_savings)}</td>
         <td class="small">${m.length ? m.map((x) => esc(x.email)).join(', ') : '<span class="mute">Only you</span>'}</td>
-        <td class="r" style="white-space:nowrap"><button class="btn sm" data-wsedit="${w.id}">${icon('edit')}Rename / edit</button><button class="btn sm" data-wsshare="${w.id}">Share</button></td></tr>`; }).join('')}
+        <td class="r" style="white-space:nowrap"><button class="btn sm" data-wsedit="${w.id}">${icon('edit')}Rename / edit</button><button class="btn sm" data-wsp="${w.id}">Partners</button><button class="btn sm" data-wsshare="${w.id}">Share</button></td></tr>`; }).join('')}
       </tbody></table></div>
       <p class="note" style="margin:10px 0 0">Opening balance = cash this profile had before you started tracking. Partners you share with get <b>view-only</b> access to that profile only — never to your other profiles.</p></div>
     ${shared.length ? `<div class="card"><div class="card-head"><div><h2>Shared with you</h2><p>View-only profiles another admin gave you access to</p></div></div><div class="stat-list">${shared.map((w) => `<div class="stat"><span><b>${esc(w.name)}</b> <span class="badge">View only</span></span><button class="btn sm" data-open="${w.id}">Open</button></div>`).join('')}</div></div>` : ''}
@@ -589,6 +602,7 @@ function settings(page) {
   page.querySelector('#addWs').onclick = () => wsForm();
   page.querySelectorAll('[data-wsedit]').forEach((b) => b.onclick = () => wsForm(state.workspaces.find((w) => w.id === b.dataset.wsedit)));
   page.querySelectorAll('[data-wsshare]').forEach((b) => b.onclick = () => shareDialog(b.dataset.wsshare));
+  page.querySelectorAll('[data-wsp]').forEach((b) => b.onclick = () => partnersDialog(b.dataset.wsp));
   page.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { appUi.switchWs(b.dataset.open); location.hash = 'overview'; });
   page.querySelector('#imp').onclick = () => importDialog();
   page.querySelector('#addRec').onclick = () => recurringForm();
@@ -624,6 +638,19 @@ function wsForm(w = null) {
         if (await confirmDialog(`Delete “${w.name}”?`, `This permanently deletes the profile and everything in it: ${d.txs.length} transactions, ${d.invs.length} investments, budgets, goals and recurring items. Partners lose access. This cannot be undone.`, 'Delete profile')) {
           try { await deleteWorkspace(w.id); toast('Profile deleted'); } catch (e) { toastError(e); } } };
     } });
+}
+function partnersDialog(wsId) {
+  const w = state.workspaces.find((x) => x.id === wsId); if (!w) return;
+  const draw = (ov) => { const list = partnersOf(wsId);
+    ov.querySelector('#plist').innerHTML = list.length ? list.map((p) => { const n = state.txs.filter((t) => t.partner_id === p.id).length;
+      return `<div class="stat"><span><b>${esc(p.name)}</b> <span class="note">${n} expense${n === 1 ? '' : 's'}</span></span><span><button class="btn ghost sm" data-ren="${p.id}">${icon('edit')}</button><button class="btn ghost sm" data-del="${p.id}">${icon('trash')}</button></span></div>`; }).join('') : '<p class="mute" style="margin:0">No partners yet.</p>';
+    ov.querySelectorAll('[data-ren]').forEach((b) => b.onclick = () => { const p = state.partners.find((x) => x.id === b.dataset.ren); textPrompt('Rename partner', 'Name', p.name, async (n) => { await renamePartner(p.id, n); draw(ov); toast('Renamed'); }); });
+    ov.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { const p = state.partners.find((x) => x.id === b.dataset.del);
+      if (await confirmDialog(`Remove ${p.name}?`, 'Their expenses stay in the business total; they just won\'t be on a partner\'s name any more.', 'Remove')) { try { await deletePartner(p.id); draw(ov); toast('Partner removed'); } catch (e) { toastError(e); } } }); };
+  modal({ title: `Partners — ${w.name}`, body: `<p class="small mute" style="margin:0">Partners appear as buttons when you add an expense in this profile, so you can put the expense on their name. All expenses still count in the business total.</p>
+      <form id="pf2" class="row" style="align-items:flex-end"><label class="field" style="flex:1">Partner name<input type="text" name="name" maxlength="60" placeholder="e.g. Ali" required></label><button class="btn primary" type="submit">Add</button></form>
+      <div class="stat-list" id="plist"></div>`, foot: '<button class="btn" data-close>Done</button>',
+    onMount: (ov) => { draw(ov); const f = ov.querySelector('#pf2'); f.onsubmit = (e) => { e.preventDefault(); busy(f.querySelector('button'), () => addPartner(wsId, f.name.value)).then(() => { f.name.value = ''; f.name.focus(); draw(ov); toast('Partner added'); }).catch(() => {}); }; } });
 }
 function shareDialog(wsId) {
   const w = state.workspaces.find((x) => x.id === wsId); if (!w) return;

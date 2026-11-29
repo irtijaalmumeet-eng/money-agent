@@ -1,11 +1,11 @@
 // App shell: authentication, sidebar navigation, routing, shared transaction form.
-import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs, findCategory } from './store.js';
+import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs, findCategory, partnersOf, partnerName, addPartner } from './store.js';
 import { ADMIN_EMAILS } from './config.js';
 import { updateProfile } from './store.js';
 import { sb, state, onChange, loadAll, signIn, signUp, sendReset, updatePassword, signOut, insertTransactions, updateTransaction, deleteTransaction, restoreTransaction, addSource } from './store.js';
 import { icon, toast, toastError, modal, busy, destroyCharts, confirmDialog } from './ui.js';
 import { esc, money, date, time, TYPE_LABEL, PAYMENT_METHODS, currencySymbol, CURRENCIES, getCurrency } from './fmt.js';
-import { dayKey } from './finance.js';
+import { dayKey, parseAmount } from './finance.js';
 import { VIEWS } from './views.js';
 
 export const ui = { month: dayKey(new Date()).slice(0, 7), route: 'overview', switchWs: (id) => { setWs(id); syncWsSelect(); } };
@@ -144,6 +144,40 @@ const CAT_HINTS = [
   [/cloth|shoes|amazon|daraz|shopping|zara|h&m/i, 'Shopping'],
 ];
 const INCOME_HINTS = [[/salary|stipendio|payroll|wage/i, 'Salary'], [/sale|sold|order|store|shop|daraz|shopify|customer/i, 'Sales'], [/freelance|client|project|fiverr|upwork/i, 'Freelance'], [/refund|cashback|rimborso/i, 'Refunds'], [/dividend|interest|profit share/i, 'Investments income']];
+/**
+ * "5300 Facebook ads" → expense 5300 "Facebook ads". The number can be first or last.
+ * Start with "+" (e.g. "+8000 Daraz order") to record income instead.
+ */
+export function parseQuick(text) {
+  const raw = String(text || '').trim(); if (!raw) return null;
+  const income = /^\+/.test(raw);
+  const m = /(^|\s)\+?((?:\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2})?)(?=\s|$)/.exec(raw);
+  if (!m) return null;
+  const amount = Math.abs(parseAmount(m[2]) || 0); if (!(amount > 0)) return null;
+  const description = (raw.slice(0, m.index) + ' ' + raw.slice(m.index + m[0].length)).replace(/^\s*\+?\s*/, '').replace(/\s+/g, ' ').trim();
+  return { amount, description, type: income ? 'income' : 'expense' };
+}
+/** Save a one-line entry immediately (profile = selected one, date = now, category = automatic). */
+/** Partner whose name appears as a whole word in the text (e.g. "5300 ads Ali"). */
+export function detectPartner(text, wsId) {
+  const t = ' ' + String(text || '').toLowerCase() + ' ';
+  return partnersOf(wsId).find((p) => new RegExp('[\\s,.;:-]' + p.name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\\s,.;:-]').test(t)) || null;
+}
+export async function quickSave(text, partnerId = null) {
+  const q = parseQuick(text);
+  if (!q) throw new Error('Type the amount and what it was for, e.g. 5300 Facebook ads');
+  if (!q.description) throw new Error('Add what it was for after the amount, e.g. 5300 Facebook ads');
+  const cat = guessCategory(q.description, q.type);
+  const ws = writeWs(); const partner = q.type === 'expense' ? (partnersOf(ws).find((p) => p.id === partnerId) || detectPartner(q.description, ws)) : null;
+  if (partner && !partnerId) { const cleaned = q.description.replace(new RegExp('(^|\\s)' + partner.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)', 'i'), ' ').replace(/\s+/g, ' ').trim(); if (cleaned) q.description = cleaned; }
+  const row = { workspace_id: ws, partner_id: partner ? partner.id : null, type: q.type, amount: q.amount, description: q.description.slice(0, 200), occurred_at: new Date(), category_id: cat ? cat.id : null, source: 'manual' };
+  if (q.type === 'income') row.income_source_id = (await addSource(q.description.slice(0, 80))).id;
+  await insertTransactions([row]);
+  const saved = state.txs.find((x) => x.description === row.description && Number(x.amount) === q.amount && x.workspace_id === row.workspace_id);
+  toast(`${q.type === 'income' ? 'Income' : 'Expense'} ${money(q.amount)} · ${q.description}${cat ? ' · ' + cat.name : ''}${partner ? ' · on ' + partner.name : ''} · ${wsName(row.workspace_id)}`,
+    saved ? { action: { label: 'Undo', run: () => deleteTransaction(saved.id).then(() => toast('Removed')).catch(toastError) } } : {});
+  return q;
+}
 export function guessCategory(desc, type) {
   const kind = type === 'income' ? 'income' : 'expense'; const d = String(desc || '').trim().toLowerCase(); if (!d) return null;
   const past = state.txs.find((x) => x.type === type && x.category_id && x.description.trim().toLowerCase() === d && state.catMap.get(x.category_id)?.user_id === state.user.id);
@@ -162,8 +196,10 @@ export function txForm(existing = null, preset = {}) {
   const pastDescs = [...new Set(state.txs.filter((x) => !isShared(x.workspace_id)).map((x) => x.description))].slice(0, 200);
   const body = `<form id="txf" novalidate style="display:grid;gap:14px">
       <div class="seg" id="tseg" style="justify-self:start">${[['expense', 'Expense'], ['income', 'Income']].map(([k, l]) => `<button type="button" data-t="${k}" class="${t.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <label class="field">Amount (${currencySymbol()})<input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}" style="font-size:24px;font-weight:700;min-height:56px" placeholder="0"></label>
-      <label class="field"><span id="descLbl">${t.type === 'income' ? 'From (source)' : 'What for'}</span><input type="text" name="description" maxlength="200" required list="descList" autocomplete="off" value="${esc(t.description || '')}" placeholder="${t.type === 'income' ? 'e.g. Daraz order, client payment' : 'e.g. Facebook ads, courier, groceries'}"></label>
+      ${existing || preset.amount ? '' : `<label class="field">Amount and what for<input type="text" name="quick" autocomplete="off" placeholder="5300 Facebook ads" style="font-size:20px;font-weight:600;min-height:56px"></label>`}
+      <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="amtWrap">Amount (${currencySymbol()})<input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}" style="font-size:24px;font-weight:700;min-height:56px" placeholder="0"></label>
+      <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="descWrap"><span id="descLbl">${t.type === 'income' ? 'From (source)' : 'What for'}</span><input type="text" name="description" maxlength="200" required list="descList" autocomplete="off" value="${esc(t.description || '')}" placeholder="${t.type === 'income' ? 'e.g. Daraz order, client payment' : 'e.g. Facebook ads, courier, groceries'}"></label>
+      <div id="pChips"></div>
       <p class="note" id="autoLine" style="margin:-4px 0 0"></p>
       <details id="more" ${existing ? 'open' : ''}><summary class="small" style="cursor:pointer;font-weight:600;color:var(--ink-2)">More details (optional)</summary>
         <div class="grid2" style="margin-top:12px">
@@ -181,7 +217,16 @@ export function txForm(existing = null, preset = {}) {
     </form>`;
   const foot = `${existing ? `<button class="btn danger left" id="txDel">${icon('trash')}Delete</button>` : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="txSave">${existing ? 'Save changes' : 'Save'}</button>`;
   modal({ title: existing ? 'Edit transaction' : 'Add', body, foot, onMount: (ov, close) => {
-    const f = ov.querySelector('#txf'); let type = t.type; let catTouched = !!t.category_id;
+    const f = ov.querySelector('#txf'); let type = t.type; let catTouched = !!t.category_id; let partnerId = t.partner_id || null;
+    const drawPartners = () => {
+      const box = ov.querySelector('#pChips'); const list = partnersOf(f.workspace_id.value);
+      if (type !== 'expense') { box.innerHTML = ''; return; }
+      if (partnerId && !list.some((p) => p.id === partnerId)) partnerId = null;
+      box.innerHTML = `<div class="field">On whose name<div class="chips" style="margin-top:4px"><button type="button" class="chip ${!partnerId ? 'on' : ''}" data-p="">Business</button>${list.map((p) => `<button type="button" class="chip ${partnerId === p.id ? 'on' : ''}" data-p="${p.id}">${esc(p.name)}</button>`).join('')}<button type="button" class="chip" data-addp>+ Partner</button></div></div>`;
+      box.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { partnerId = b.dataset.p || null; drawPartners(); auto(); });
+      box.querySelector('[data-addp]').onclick = async () => { const name = await askName(); if (!name) return; try { const p = await addPartner(f.workspace_id.value, name); partnerId = p.id; drawPartners(); auto(); } catch (e) { toastError(e); } };
+    };
+    const askName = () => new Promise((res) => { const box = ov.querySelector('#pChips'); const wrap = document.createElement('div'); wrap.className = 'row'; wrap.style.marginTop = '6px'; wrap.innerHTML = '<input type="text" maxlength="60" placeholder="Partner name" style="flex:1;min-height:38px"><button type="button" class="btn sm primary">Add</button>'; box.appendChild(wrap); const i = wrap.querySelector('input'); i.focus(); const done = () => { const v = i.value.trim(); wrap.remove(); res(v); }; wrap.querySelector('button').onclick = done; i.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); done(); } }; });
     const auto = () => {
       const kind = type === 'income' ? 'income' : 'expense';
       ov.querySelector('#catWrap').hidden = !(type === 'income' || type === 'expense');
@@ -189,7 +234,7 @@ export function txForm(existing = null, preset = {}) {
       if (!catTouched) f.category_id.value = g ? g.id : '';
       const ws = ownWs().find((w) => w.id === f.workspace_id.value);
       const cat = state.catMap.get(f.category_id.value);
-      ov.querySelector('#autoLine').textContent = `${ws ? ws.name : ''} · ${f.day.value === dayKey(new Date()) ? 'Today' : date(f.day.value)} ${f.time.value}${type === 'income' || type === 'expense' ? ` · ${cat ? cat.name : 'No category'}${catTouched ? '' : ' (auto)'}` : ' · ' + TYPE_LABEL[type]}`;
+      ov.querySelector('#autoLine').textContent = `${ws ? ws.name : ''}${type === 'expense' && partnerId ? ' · on ' + partnerName(partnerId) : ''} · ${f.day.value === dayKey(new Date()) ? 'Today' : date(f.day.value)} ${f.time.value}${type === 'income' || type === 'expense' ? ` · ${cat ? cat.name : 'No category'}${catTouched ? '' : ' (auto)'}` : ' · ' + TYPE_LABEL[type]}`;
       ov.querySelector('#descLbl').textContent = type === 'income' ? 'From (source)' : 'What for';
     };
     const fillCats = () => {
@@ -197,24 +242,27 @@ export function txForm(existing = null, preset = {}) {
       sel.innerHTML = '<option value="">— No category —</option>' + state.cats.filter((c) => c.kind === kind).map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
       if (keep && [...sel.options].some((o) => o.value === keep)) sel.value = keep; auto();
     };
-    const setType = (k) => { type = k; f.xtype.value = k; ov.querySelectorAll('#tseg button').forEach((x) => x.classList.toggle('on', x.dataset.t === k)); if (!existing) catTouched = false; fillCats(); };
-    fillCats();
-    ov.querySelector('#tseg').onclick = (e) => { const b = e.target.closest('button'); if (b) { setType(b.dataset.t); (f.amount.value ? f.description : f.amount).focus(); } };
+    const setType = (k) => { type = k; f.xtype.value = k; ov.querySelectorAll('#tseg button').forEach((x) => x.classList.toggle('on', x.dataset.t === k)); if (!existing) catTouched = false; fillCats(); drawPartners(); };
+    fillCats(); drawPartners();
+    ov.querySelector('#tseg').onclick = (e) => { const b = e.target.closest('button'); if (b) { setType(b.dataset.t); (f.quick || (f.amount.value ? f.description : f.amount)).focus(); if (f.quick) f.quick.oninput(); } };
     f.xtype.onchange = () => setType(f.xtype.value);
-    f.description.oninput = auto; f.workspace_id.onchange = auto; f.day.onchange = auto; f.time.onchange = auto;
+    if (f.quick) f.quick.oninput = () => { const q = parseQuick(f.quick.value); f.amount.value = q ? q.amount : ''; f.description.value = q ? q.description : '';
+      if (q && /^\s*\+/.test(f.quick.value) && type !== 'income') setType('income'); auto();
+      ov.querySelector('#autoLine').textContent = q && q.description ? `${type === 'income' ? 'Income' : 'Expense'} ${money(q.amount)} · ${q.description} · ` + ov.querySelector('#autoLine').textContent : 'Type the amount, then what it was for. Start with + for income.'; };
+    f.description.oninput = auto; f.workspace_id.onchange = () => { drawPartners(); auto(); }; f.day.onchange = auto; f.time.onchange = auto;
     f.category_id.onchange = () => { catTouched = true; auto(); };
     f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); ov.querySelector('#txSave').click(); } });
-    setTimeout(() => f.amount.focus(), 40);
+    setTimeout(() => (f.quick || f.amount).focus(), 40); if (f.quick) f.quick.oninput();
     ov.querySelector('#txSave').onclick = (e) => busy(e.currentTarget, async () => {
       const v = Object.fromEntries(new FormData(f).entries());
       const when = new Date(`${v.day || dayKey(new Date())}T${v.time || '12:00'}`);
       const errs = [];
-      if (!(Number(v.amount) > 0)) errs.push('Enter an amount greater than 0.');
-      if (!v.description.trim()) errs.push(type === 'income' ? 'Add where it came from.' : 'Add what it was for.');
+      if (!(Number(v.amount) > 0) && !f.quick) errs.push('Enter an amount greater than 0.');
+      if (!(Number(v.amount) > 0) || !v.description.trim()) errs.push(f.quick ? 'Type the amount, then what it was for — e.g. 5300 Facebook ads' : type === 'income' ? 'Add where it came from.' : 'Add what it was for.');
       if (isNaN(when)) errs.push('Choose a valid date.');
       if (errs.length) { const b = ov.querySelector('#txErr'); b.hidden = false; b.textContent = errs.join(' '); return; }
       const isIE = type === 'income' || type === 'expense';
-      const row = { workspace_id: v.workspace_id, type, amount: v.amount, description: v.description.trim(), occurred_at: when,
+      const row = { workspace_id: v.workspace_id, partner_id: type === 'expense' ? partnerId : null, type, amount: v.amount, description: v.description.trim(), occurred_at: when,
         category_id: isIE ? (v.category_id || (guessCategory(v.description, type) || {}).id || null) : null,
         payment_method: v.payment_method || null, notes: v.notes || null, source: existing ? existing.source : (t.source || 'manual') };
       if (type === 'income') row.income_source_id = (await addSource(v.description.trim().slice(0, 80))).id;

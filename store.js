@@ -9,7 +9,7 @@ export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
 });
 
 export const state = {
-  user: null, profile: null, loaded: false, workspaces: [], ws: 'all', members: [],
+  user: null, profile: null, loaded: false, workspaces: [], ws: 'all', members: [], partners: [],
   txs: [], cats: [], catMap: new Map(), sources: [], srcMap: new Map(),
   invs: [], invTxs: [], prices: [], budgets: [], goals: [], recurring: [], dataSources: [], imports: [],
 };
@@ -56,8 +56,8 @@ export async function loadAll() {
   if (!user) throw new Error('Not signed in');
   state.user = user;
   if (!recurringChecked) { recurringChecked = true; try { await sb.rpc('process_recurring'); } catch (e) { console.warn('recurring', e); } }
-  let [members, workspaces, profile, cats, sources, txs, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports] = await Promise.all([
-    fetchAll('workspace_members'), fetchAll('workspaces', 'sort_order'),
+  let [partners, members, workspaces, profile, cats, sources, txs, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports] = await Promise.all([
+    fetchAll('partners'), fetchAll('workspace_members'), fetchAll('workspaces', 'sort_order'),
     sb.from('profiles').select('*').eq('id', user.id).maybeSingle().then(check),
     fetchAll('categories', 'sort_order'), fetchAll('income_sources', 'name'),
     fetchAll('transactions', 'occurred_at', false), fetchAll('investments'), fetchAll('investment_transactions', 'occurred_at'),
@@ -67,7 +67,7 @@ export async function loadAll() {
   state.profile = profile || { id: user.id, currency: 'EUR', opening_balance: 0, opening_savings: 0, ai_model: 'claude-haiku-5-5' };
   if (!profile) { try { await sb.from('profiles').insert({ id: user.id }); } catch (e) { /* trigger normally creates it */ } }
   setCurrency(state.profile.currency);
-  state.workspaces = workspaces.sort((a, b) => (a.user_id === user.id ? 0 : 1) - (b.user_id === user.id ? 0 : 1) || a.sort_order - b.sort_order); state.members = members;
+  state.workspaces = workspaces.sort((a, b) => (a.user_id === user.id ? 0 : 1) - (b.user_id === user.id ? 0 : 1) || a.sort_order - b.sort_order); state.members = members; state.partners = partners;
   try { const saved = localStorage.getItem('mma-ws'); state.ws = saved && (saved === 'all' || workspaces.some((w) => w.id === saved)) ? saved : 'all'; } catch (e) { state.ws = 'all'; }
   const allCats = cats; cats = cats.filter((c) => c.user_id === user.id);
   Object.assign(state, { cats, sources, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports });
@@ -84,6 +84,7 @@ async function reload(...tables) {
     transactions: async () => { state.txs = (await fetchAll('transactions', 'occurred_at', false)).map(decorate); },
     categories: async () => { const all = await fetchAll('categories', 'sort_order'); state.cats = all.filter((c) => c.user_id === state.user.id); state.catMap = new Map(all.map((c) => [c.id, c])); },
     workspace_members: async () => { state.members = await fetchAll('workspace_members'); },
+    partners: async () => { state.partners = await fetchAll('partners'); },
     income_sources: async () => { state.sources = await fetchAll('income_sources', 'name'); state.srcMap = new Map(state.sources.map((s) => [s.id, s])); state.txs = state.txs.map(decorate); },
     investments: async () => { state.invs = await fetchAll('investments'); },
     investment_transactions: async () => { state.invTxs = await fetchAll('investment_transactions', 'occurred_at'); },
@@ -125,7 +126,7 @@ export function V(ws = state.ws) {
   const wss = ws === 'all' ? ownWs() : state.workspaces.filter((w) => w.id === ws);
   const val = {
     ws, txs: state.txs.filter(f), invs, invTxs: state.invTxs.filter((t) => ids.has(t.investment_id)), prices: state.prices.filter((p) => ids.has(p.investment_id)),
-    budgets: state.budgets.filter(f), goals: state.goals.filter(f), recurring: state.recurring.filter(f), imports: state.imports.filter(f),
+    budgets: state.budgets.filter(f), partners: state.partners.filter(f), goals: state.goals.filter(f), recurring: state.recurring.filter(f), imports: state.imports.filter(f),
     opening: { opening_balance: wss.reduce((a, w) => a + Number(w.opening_balance || 0), 0), opening_savings: wss.reduce((a, w) => a + Number(w.opening_savings || 0), 0) },
   };
   vcache = { key, val }; return val;
@@ -142,6 +143,16 @@ export async function updateWorkspace(id, patch) {
     if (state.workspaces.some((w) => w.id !== id && w.name.toLowerCase() === patch.name.toLowerCase())) throw new Error('A profile with that name already exists.'); }
   check(await sb.from('workspaces').update(patch).eq('id', id)); await reload('workspaces');
 }
+export const partnerName = (id) => (state.partners.find((p) => p.id === id) || {}).name || '';
+export const partnersOf = (wsId) => state.partners.filter((p) => p.workspace_id === wsId).sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+export async function addPartner(workspace_id, name) {
+  name = String(name || '').trim(); if (!name) throw new Error('Enter the partner name.');
+  if (!workspace_id || isShared(workspace_id)) throw new Error('Choose one of your profiles first.');
+  if (partnersOf(workspace_id).some((p) => p.name.toLowerCase() === name.toLowerCase())) throw new Error('That partner already exists in this profile.');
+  const row = check(await sb.from('partners').insert({ workspace_id, name: name.slice(0, 60) }).select().single()); await reload('partners'); return row;
+}
+export async function renamePartner(id, name) { name = String(name || '').trim(); if (!name) throw new Error('Enter the partner name.'); check(await sb.from('partners').update({ name: name.slice(0, 60) }).eq('id', id)); await reload('partners'); }
+export async function deletePartner(id) { check(await sb.from('partners').delete().eq('id', id)); await reload('partners', 'transactions'); }
 export async function addMember(workspace_id, email) {
   email = String(email || '').trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Enter a valid email address.');
@@ -173,7 +184,7 @@ export function validateTx(t) {
 }
 function cleanTx(t) {
   return {
-    workspace_id: writeWs(t.workspace_id), occurred_at: new Date(t.occurred_at).toISOString(), description: String(t.description).trim().slice(0, 200),
+    workspace_id: writeWs(t.workspace_id), partner_id: t.type === 'expense' && t.partner_id ? t.partner_id : null, occurred_at: new Date(t.occurred_at).toISOString(), description: String(t.description).trim().slice(0, 200),
     amount: Math.round(Number(t.amount) * 100) / 100, type: t.type, category_id: t.category_id || null,
     income_source_id: t.income_source_id || null, payment_method: t.payment_method ? String(t.payment_method).slice(0, 40) : null,
     notes: t.notes ? String(t.notes).slice(0, 1000) : null, source: t.source || 'manual',
