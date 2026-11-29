@@ -1,5 +1,6 @@
 // App shell: authentication, sidebar navigation, routing, shared transaction form.
-import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs, findCategory, partnersOf, partnerName, addPartner } from './store.js';
+import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs, findCategory, partnersOf, partnerName, addPartner, wsCurrency, displayCurrency, updateWorkspace, refreshRates } from './store.js';
+import { setCurrency } from './fmt.js';
 import { ADMIN_EMAILS } from './config.js';
 import { updateProfile } from './store.js';
 import { sb, state, onChange, loadAll, signIn, signUp, sendReset, updatePassword, signOut, insertTransactions, updateTransaction, deleteTransaction, restoreTransaction, addSource } from './store.js';
@@ -74,7 +75,7 @@ function shell() {
         <button class="icon-btn menu-btn" id="menu" aria-label="Open menu">${icon('menu')}</button>
         <label class="field" style="display:flex;align-items:center;gap:8px"><span class="small hide-sm">Profile</span><select id="wsSel" style="min-height:38px;width:auto;max-width:220px;font-weight:600"></select></label>
         <div class="grow"></div>
-        <label class="field" style="display:flex;align-items:center;gap:8px" title="Currency"><span class="small hide-sm">Currency</span><select id="curSel" style="min-height:38px;width:auto;max-width:120px;font-weight:600" aria-label="Currency"></select></label>
+        <label class="field" style="display:flex;align-items:center;gap:8px" title="Currency"><span class="small hide-sm" id="curLbl">Currency</span><select id="curSel" style="min-height:38px;width:auto;max-width:120px;font-weight:600" aria-label="Currency"></select></label>
         <label class="field" style="display:flex;align-items:center;gap:8px" id="monthWrap"><span class="small">Month</span><input type="month" id="month" style="min-height:38px;width:auto"></label>
         <button class="icon-btn" id="theme" aria-label="Switch light/dark mode">${icon(theme() === 'dark' ? 'sun' : 'moon')}</button>
         <button class="btn primary no-ro" id="addTx">${icon('plus')}<span>Add</span></button>
@@ -91,7 +92,11 @@ function shell() {
   const cur = root.querySelector('#curSel');
   cur.innerHTML = CURRENCIES.map(([c, n]) => `<option value="${c}" title="${esc(n)}">${c} ${esc(currencySymbol(c)) !== c ? '· ' + esc(currencySymbol(c)) : ''}</option>`).join('');
   cur.value = getCurrency();
-  cur.onchange = async () => { const c = cur.value; try { await updateProfile({ currency: c }); toast(`Currency: ${c}. Amounts are shown in ${c}; they are not converted.`); } catch (e) { toastError(e); cur.value = getCurrency(); } };
+  cur.onchange = async () => { const c = cur.value; try {
+      if (state.ws === 'all') { await updateProfile({ currency: c }); toast(`All profiles are now shown in ${c}, converted at live exchange rates.`); }
+      else { await updateWorkspace(state.ws, { currency: c }); toast(`${wsName(state.ws)} now uses ${c}. Its amounts are recorded in ${c}.`); }
+    } catch (e) { toastError(e); cur.value = getCurrency(); } };
+  setInterval(() => refreshRates().catch(() => {}), 60 * 60 * 1000);
   const m = root.querySelector('#month'); m.value = ui.month;
   m.onchange = () => { if (/^\d{4}-\d{2}$/.test(m.value)) { ui.month = m.value; render(); } };
 }
@@ -105,10 +110,11 @@ function syncWsSelect() {
 }
 export function render() {
   if (!state.loaded || !document.getElementById('page')) return;
+  setCurrency(displayCurrency());
   let r = VIEWS[ui.route] ? ui.route : 'overview';
   if (r === 'assistant' && !isAdmin()) r = 'overview';
   document.body.classList.toggle('ro', readOnly());
-  syncWsSelect(); { const cs = document.getElementById("curSel"); if (cs) cs.value = getCurrency(); }
+  syncWsSelect(); { const cs = document.getElementById("curSel"); if (cs) { cs.value = getCurrency(); cs.disabled = readOnly(); cs.title = state.ws === 'all' ? 'Show all profiles converted into this currency' : 'Currency of this profile'; } const cl = document.getElementById('curLbl'); if (cl) cl.textContent = state.ws === 'all' ? 'Show in' : 'Currency'; }
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.r === r));
   document.getElementById('monthWrap').hidden = !['overview', 'income', 'expenses', 'budgets'].includes(r);
   document.title = `${NAV.find((n) => n[0] === r)[1]} · My Money Agent`;
@@ -174,7 +180,7 @@ export async function quickSave(text, partnerId = null, wsId = null) {
   if (q.type === 'income') row.income_source_id = (await addSource(q.description.slice(0, 80))).id;
   await insertTransactions([row]);
   const saved = state.txs.find((x) => x.description === row.description && Number(x.amount) === q.amount && x.workspace_id === row.workspace_id);
-  toast(`${q.type === 'income' ? 'Income' : 'Expense'} ${money(q.amount)} · ${q.description}${cat ? ' · ' + cat.name : ''}${partner ? ' · on ' + partner.name : ''} · ${wsName(row.workspace_id)}`,
+  toast(`${q.type === 'income' ? 'Income' : 'Expense'} ${money(q.amount, { currency: wsCurrency(ws) })} · ${q.description}${cat ? ' · ' + cat.name : ''}${partner ? ' · on ' + partner.name : ''} · ${wsName(row.workspace_id)}`,
     saved ? { action: { label: 'Undo', run: () => deleteTransaction(saved.id).then(() => toast('Removed')).catch(toastError) } } : {});
   return q;
 }
@@ -198,7 +204,7 @@ export function txForm(existing = null, preset = {}) {
   const body = `<form id="txf" novalidate style="display:grid;gap:14px">
       <div class="seg" id="tseg" style="justify-self:start">${[['expense', 'Expense'], ['income', 'Income']].map(([k, l]) => `<button type="button" data-t="${k}" class="${t.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${existing || preset.amount ? '' : `<label class="field">Amount and what for<input type="text" name="quick" autocomplete="off" placeholder="5300 Facebook ads" style="font-size:20px;font-weight:600;min-height:56px"></label>`}
-      <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="amtWrap">Amount (${currencySymbol()})<input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}" style="font-size:24px;font-weight:700;min-height:56px" placeholder="0"></label>
+      <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="amtWrap"><span style="display:block">Amount (<span id="amtCur">${currencySymbol(wsCurrency(wsDefault))}</span>)</span><input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}" style="font-size:24px;font-weight:700;min-height:56px" placeholder="0"></label>
       <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="descWrap"><span id="descLbl">${t.type === 'income' ? 'From (source)' : 'What for'}</span><input type="text" name="description" maxlength="200" required list="descList" autocomplete="off" value="${esc(t.description || '')}" placeholder="${t.type === 'income' ? 'e.g. Daraz order, client payment' : 'e.g. Facebook ads, courier, groceries'}"></label>
       <div id="pChips"></div>
       <p class="note" id="autoLine" style="margin:-4px 0 0"></p>
@@ -251,8 +257,8 @@ export function txForm(existing = null, preset = {}) {
       if (q && /^\s*\+/.test(f.quick.value) && type !== 'income') setType('income');
       const dp = q && type === 'expense' ? detectPartner(q.description, f.workspace_id.value) : null; if (dp && (!partnerChosen || partnerId !== dp.id)) { partnerId = dp.id; partnerChosen = true; drawPartners(); }
       auto();
-      ov.querySelector('#autoLine').textContent = q && q.description ? `${type === 'income' ? 'Income' : 'Expense'} ${money(q.amount)} · ${q.description} · ` + ov.querySelector('#autoLine').textContent : 'Type the amount, then what it was for. Start with + for income.'; };
-    f.description.oninput = auto; f.workspace_id.onchange = () => { drawPartners(); auto(); }; f.day.onchange = auto; f.time.onchange = auto;
+      ov.querySelector('#autoLine').textContent = q && q.description ? `${type === 'income' ? 'Income' : 'Expense'} ${money(q.amount, { currency: wsCurrency(f.workspace_id.value) })} · ${q.description} · ` + ov.querySelector('#autoLine').textContent : 'Type the amount, then what it was for. Start with + for income.'; };
+    f.description.oninput = auto; f.workspace_id.onchange = () => { drawPartners(); auto(); const ac = ov.querySelector('#amtCur'); if (ac) ac.textContent = currencySymbol(wsCurrency(f.workspace_id.value)); }; f.day.onchange = auto; f.time.onchange = auto;
     f.category_id.onchange = () => { catTouched = true; auto(); };
     f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); ov.querySelector('#txSave').click(); } });
     setTimeout(() => (f.quick || f.amount).focus(), 40); if (f.quick) f.quick.oninput();
@@ -272,13 +278,13 @@ export function txForm(existing = null, preset = {}) {
       if (type === 'income') row.income_source_id = (await addSource(v.description.trim().slice(0, 80))).id;
       if (existing) await updateTransaction(existing.id, row); else await insertTransactions([row]);
       close(); const c = state.catMap.get(row.category_id);
-      toast(existing ? 'Transaction updated' : `Saved · ${money(Number(v.amount))}${c ? ' · ' + c.name : ''}`);
+      toast(existing ? 'Transaction updated' : `Saved · ${money(Number(v.amount), { currency: wsCurrency(v.workspace_id) })}${c ? ' · ' + c.name : ''}`);
     }).catch(() => {});
     if (existing) ov.querySelector('#txDel').onclick = async () => { close(); await removeTx(existing); };
   } });
 }
 export async function removeTx(t) {
-  if (!(await confirmDialog('Delete transaction?', `${t.description} · ${money(Number(t.amount))} on ${date(t.occurred_at)} ${time(t.occurred_at)}`))) return;
+  if (!(await confirmDialog('Delete transaction?', `${t.description} · ${money(Number(t.amount), { currency: wsCurrency(t.workspace_id) })} on ${date(t.occurred_at)} ${time(t.occurred_at)}`))) return;
   try { await deleteTransaction(t.id); toast('Transaction deleted', { action: { label: 'Undo', run: () => restoreTransaction(t).then(() => toast('Restored')).catch(toastError) } }); }
   catch (e) { toastError(e); }
 }

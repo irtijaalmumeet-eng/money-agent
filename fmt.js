@@ -16,10 +16,10 @@ export function currencySymbol(c = currency) {
 }
 
 const nf = new Map();
-function numFmt(opts) { opts = { useGrouping: 'always', ...opts }; const k = JSON.stringify(opts) + currency; if (!nf.has(k)) nf.set(k, new Intl.NumberFormat(LOCALE, opts)); return nf.get(k); }
+function numFmt(opts) { opts = { useGrouping: 'always', ...opts }; const k = JSON.stringify(opts); if (!nf.has(k)) nf.set(k, new Intl.NumberFormat(LOCALE, opts)); return nf.get(k); }
 
 export const money = (v, opts = {}) => v == null || isNaN(v) ? '—'
-  : numFmt({ style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: opts.short ? 0 : 2, maximumFractionDigits: opts.short ? 0 : 2 }).format(v);
+  : numFmt({ style: 'currency', currency: opts.currency || currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: opts.short ? 0 : 2, maximumFractionDigits: opts.short ? 0 : 2 }).format(v);
 export const signedMoney = (v) => v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + money(Math.abs(v));
 export const num = (v, d = 2) => v == null || isNaN(v) ? '—' : numFmt({ maximumFractionDigits: d }).format(v);
 export const pct = (v, d = 1) => v == null || !isFinite(v) ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + numFmt({ maximumFractionDigits: d, minimumFractionDigits: d }).format(Math.abs(v)) + '%';

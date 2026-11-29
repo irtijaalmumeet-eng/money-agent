@@ -3,6 +3,8 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { setCurrency } from './fmt.js';
+import { loadRates, rate } from './fx.js';
+export { ratesInfo } from './fx.js';
 
 export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -56,6 +58,7 @@ export async function loadAll() {
   if (!user) throw new Error('Not signed in');
   state.user = user;
   if (!recurringChecked) { recurringChecked = true; try { await sb.rpc('process_recurring'); } catch (e) { console.warn('recurring', e); } }
+  const ratesP = loadRates();
   let [partners, members, workspaces, profile, cats, sources, txs, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports] = await Promise.all([
     fetchAll('partners'), fetchAll('workspace_members'), fetchAll('workspaces', 'sort_order'),
     sb.from('profiles').select('*').eq('id', user.id).maybeSingle().then(check),
@@ -74,9 +77,12 @@ export async function loadAll() {
   state.catMap = new Map(allCats.map((c) => [c.id, c]));
   state.srcMap = new Map(sources.map((s) => [s.id, s]));
   state.txs = txs.map(decorate);
+  await ratesP;
   state.loaded = true;
   emit();
 }
+/** Refresh exchange rates (hourly) and redraw. */
+export async function refreshRates() { await loadRates(true); emit(); }
 function decorate(t) { const s = state.srcMap.get(t.income_source_id); return { ...t, income_source_name: s ? s.name : null }; }
 
 async function reload(...tables) {
@@ -116,20 +122,47 @@ export function findWs(name) {
   const w = state.workspaces.find((x) => x.name.toLowerCase() === n) || state.workspaces.find((x) => x.name.toLowerCase().includes(n) || n.includes(x.name.toLowerCase()));
   return w ? w.id : null;
 }
-let vcache = { key: null, val: null };
-/** Records of one profile (or all of them). Every page reads its data through this. */
-export function V(ws = state.ws) {
-  const key = version + ':' + ws; if (vcache.key === key) return vcache.val;
+// ---------------- Currencies ----------------
+export const wsCurrency = (id) => (state.workspaces.find((w) => w.id === id) || {}).currency || state.profile?.currency || 'EUR';
+/** Currency the screen is shown in: the selected profile's own currency, or the chosen currency for "All my profiles". */
+export const displayCurrency = (ws = state.ws) => ws === 'all' ? (state.profile?.currency || 'EUR') : wsCurrency(ws);
+/** Currencies that could not be converted because no exchange rate is available. */
+export const fxMissing = new Set();
+const r2c = (v) => v == null ? v : Math.round(Number(v) * 100) / 100;
+
+const vcache = new Map();
+/**
+ * Records of one profile (or all of yours). With `to` (or in "All my profiles"), every amount is
+ * converted from its profile's currency into `to` at the live exchange rate.
+ */
+export function V(ws = state.ws, to = null) {
+  if (ws === 'all' && !to) to = displayCurrency('all');
+  const key = version + ':' + ws + ':' + (to || '');
+  if (vcache.has(key)) return vcache.get(key);
+  if (vcache.size > 40) vcache.clear();
   const own = new Set(ownWs().map((w) => w.id));
   const f = ws === 'all' ? (x) => own.has(x.workspace_id) : (x) => x.workspace_id === ws;
-  const invs = state.invs.filter(f); const ids = new Set(invs.map((i) => i.id));
+  const invs0 = state.invs.filter(f); const ids = new Set(invs0.map((i) => i.id));
   const wss = ws === 'all' ? ownWs() : state.workspaces.filter((w) => w.id === ws);
+  const invWs = new Map(invs0.map((i) => [i.id, i.workspace_id]));
+  const conv = (list, wsOf, fields) => !to ? list : list.map((x) => {
+    const from = wsCurrency(wsOf(x)); if (from === to) return x;
+    const k = rate(from, to); if (k == null) { fxMissing.add(from); return x; }
+    const y = { ...x, orig_currency: from }; for (const fld of fields) if (x[fld] != null) { y['orig_' + fld] = x[fld]; y[fld] = fld === 'price' || fld === 'current_price' ? Number(x[fld]) * k : r2c(Number(x[fld]) * k); }
+    return y;
+  });
+  const byWs = (x) => x.workspace_id;
   const val = {
-    ws, txs: state.txs.filter(f), invs, invTxs: state.invTxs.filter((t) => ids.has(t.investment_id)), prices: state.prices.filter((p) => ids.has(p.investment_id)),
-    budgets: state.budgets.filter(f), partners: state.partners.filter(f), goals: state.goals.filter(f), recurring: state.recurring.filter(f), imports: state.imports.filter(f),
-    opening: { opening_balance: wss.reduce((a, w) => a + Number(w.opening_balance || 0), 0), opening_savings: wss.reduce((a, w) => a + Number(w.opening_savings || 0), 0) },
+    ws, currency: to || displayCurrency(ws), converted: !!to,
+    txs: conv(state.txs.filter(f), byWs, ['amount']),
+    invs: conv(invs0, byWs, ['current_price', 'current_value']),
+    invTxs: conv(state.invTxs.filter((t) => ids.has(t.investment_id)), (t) => invWs.get(t.investment_id), ['amount', 'fees', 'price']),
+    prices: conv(state.prices.filter((p) => ids.has(p.investment_id)), (p) => invWs.get(p.investment_id), ['price', 'value']),
+    budgets: conv(state.budgets.filter(f), byWs, ['amount']), partners: state.partners.filter(f),
+    goals: conv(state.goals.filter(f), byWs, ['target_amount', 'saved_amount']), recurring: conv(state.recurring.filter(f), byWs, ['amount']), imports: state.imports.filter(f),
+    opening: wss.reduce((o, w) => { const k = to ? (rate(wsCurrency(w.id), to) ?? 1) : 1; o.opening_balance += Number(w.opening_balance || 0) * k; o.opening_savings += Number(w.opening_savings || 0) * k; return o; }, { opening_balance: 0, opening_savings: 0 }),
   };
-  vcache = { key, val }; return val;
+  vcache.set(key, val); return val;
 }
 export async function addWorkspace(name, kind = 'business') {
   name = String(name || '').trim(); if (!name) throw new Error('Name is required.');

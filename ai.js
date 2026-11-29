@@ -18,7 +18,7 @@ function D(i = {}) {
 function summary(from, to, d) {
   const s = F.summarize(d.txs, state.catMap, from, to);
   return {
-    profile: d.label, period: { from, to }, transactions: s.count,
+    profile: d.label, currency: d.currency, converted_at_live_rates: d.converted || undefined, period: { from, to }, transactions: s.count,
     income: s.income, expenses: s.expenses, net_profit: s.net,
     savings_deposits: s.savingsDeposits, savings_withdrawals: s.savingsWithdrawals,
     savings_rate_pct: r2(s.savingsRate), days_counted_for_averages: s.daysCounted,
@@ -38,7 +38,7 @@ export const TOOL_IMPL = {
     needRange(i.current); needRange(i.previous); const d = D(i);
     const a = F.summarize(d.txs, state.catMap, i.current.from, i.current.to), b = F.summarize(d.txs, state.catMap, i.previous.from, i.previous.to);
     const diff = (x, y) => ({ current: x, previous: y, difference: r2(x - y), change_pct: r2(F.pctChange(x, y)) });
-    return { profile: d.label, current: i.current, previous: i.previous, income: diff(a.income, b.income), expenses: diff(a.expenses, b.expenses), net_profit: diff(a.net, b.net), transactions: { current: a.count, previous: b.count } };
+    return { profile: d.label, currency: d.currency, current: i.current, previous: i.previous, income: diff(a.income, b.income), expenses: diff(a.expenses, b.expenses), net_profit: diff(a.net, b.net), transactions: { current: a.count, previous: b.count } };
   },
   query_transactions(i) {
     const d = D(i); let rows = d.txs.slice();
@@ -52,7 +52,7 @@ export const TOOL_IMPL = {
     const total = rows.reduce((s, t) => s + F.toCents(t.amount), 0);
     const limit = Math.min(200, Math.max(1, i.limit || 50));
     return {
-      profile: d.label, matching: rows.length, total_amount: F.fromCents(total),
+      profile: d.label, currency: d.currency, matching: rows.length, total_amount: F.fromCents(total),
       rows: rows.slice(0, limit).map((t) => ({ profile: wsName(t.workspace_id), partner: partnerName(t.partner_id) || null, date: F.dayKey(t.occurred_at), time: new Date(t.occurred_at).toTimeString().slice(0, 5), description: t.description, amount: Number(t.amount), type: t.type, category: (state.catMap.get(t.category_id) || {}).name || null, payment_method: t.payment_method, notes: t.notes })),
       truncated: rows.length > limit,
     };
@@ -60,7 +60,7 @@ export const TOOL_IMPL = {
   get_balances(i) {
     const d = D(i); const b = F.balances(d.opening, d.txs, d.invTxs), p = F.portfolio(d.invs, d.invTxs, d.prices);
     return {
-      profile: d.label,
+      profile: d.label, currency: d.currency,
       available_balance: b.available, total_savings: b.savings,
       opening_balance_included: d.opening.opening_balance, opening_savings_included: d.opening.opening_savings,
       investments: { count: p.count, invested_capital_net: p.totalInvested, current_value: p.currentValue, profit_loss: p.profitLoss, roi_pct: r2(p.roiPct), investments_missing_current_price: p.missingPrices },
@@ -69,7 +69,7 @@ export const TOOL_IMPL = {
   },
   get_investments(i) {
     const d = D(i); const p = F.portfolio(d.invs, d.invTxs, d.prices);
-    return { profile: d.label, totals: { invested_capital_net: p.totalInvested, cash_put_in: p.totalCashIn, cash_taken_out: p.totalCashOut, current_value: p.currentValue, profit_loss: p.profitLoss, roi_pct: r2(p.roiPct), missing_prices: p.missingPrices },
+    return { profile: d.label, currency: d.currency, totals: { invested_capital_net: p.totalInvested, cash_put_in: p.totalCashIn, cash_taken_out: p.totalCashOut, current_value: p.currentValue, profit_loss: p.profitLoss, roi_pct: r2(p.roiPct), missing_prices: p.missingPrices },
       investments: p.rows.map((r) => ({ ...r, returnPct: r2(r.returnPct), price_note: r.missingPrice ? 'No current price/value entered yet' : `${r.priceSource === 'api' ? 'From market data API' : 'Manually updated'}${r.priceUpdatedAt ? ' on ' + F.dayKey(r.priceUpdatedAt) : ''}` })),
       note: p.count === 0 ? 'No investments recorded.' : undefined };
   },
@@ -77,7 +77,7 @@ export const TOOL_IMPL = {
     if (!/^\d{4}-\d{2}$/.test(i.month || '')) throw new Error('month must be YYYY-MM');
     const d = D(i); if (d.ws === 'all') return { note: 'Budgets are set per profile. Ask about one profile, e.g. Personal or a business.', profiles: state.workspaces.map((w) => w.name) };
     const rows = F.budgetProgress(d.budgets, state.catMap, d.txs, d.invTxs, i.month);
-    return { profile: d.label, month: i.month, budgets: rows.map((r) => ({ ...r, pct: r2(r.pct) })), note: rows.length ? undefined : 'No budgets or targets set for this month.' };
+    return { profile: d.label, currency: d.currency, month: i.month, budgets: rows.map((r) => ({ ...r, pct: r2(r.pct) })), note: rows.length ? undefined : 'No budgets or targets set for this month.' };
   },
   calculate(i) { return { expression: i.expression, result: F.calculate(i.expression) }; },
 };
