@@ -168,8 +168,8 @@ export async function quickSave(text, partnerId = null, wsId = null) {
   if (!q) throw new Error('Type the amount and what it was for, e.g. 5300 Facebook ads');
   if (!q.description) throw new Error('Add what it was for after the amount, e.g. 5300 Facebook ads');
   const cat = guessCategory(q.description, q.type);
-  const ws = writeWs(wsId); const partner = q.type === 'expense' ? (partnersOf(ws).find((p) => p.id === partnerId) || detectPartner(q.description, ws)) : null;
-  if (partner && !partnerId) { const cleaned = q.description.replace(new RegExp('(^|\\s)' + partner.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)', 'i'), ' ').replace(/\s+/g, ' ').trim(); if (cleaned) q.description = cleaned; }
+  const ws = writeWs(wsId); const partner = q.type === 'expense' && partnerId !== 'none' ? (partnersOf(ws).find((p) => p.id === partnerId) || detectPartner(q.description, ws)) : null;
+  if (partner && (!partnerId || partnerId === 'none')) { const cleaned = q.description.replace(new RegExp('(^|\\s)' + partner.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)', 'i'), ' ').replace(/\s+/g, ' ').trim(); if (cleaned) q.description = cleaned; }
   const row = { workspace_id: ws, partner_id: partner ? partner.id : null, type: q.type, amount: q.amount, description: q.description.slice(0, 200), occurred_at: new Date(), category_id: cat ? cat.id : null, source: 'manual' };
   if (q.type === 'income') row.income_source_id = (await addSource(q.description.slice(0, 80))).id;
   await insertTransactions([row]);
@@ -218,14 +218,14 @@ export function txForm(existing = null, preset = {}) {
     </form>`;
   const foot = `${existing ? `<button class="btn danger left" id="txDel">${icon('trash')}Delete</button>` : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="txSave">${existing ? 'Save changes' : 'Save'}</button>`;
   modal({ title: existing ? 'Edit transaction' : 'Add', body, foot, onMount: (ov, close) => {
-    const f = ov.querySelector('#txf'); let type = t.type; let catTouched = !!t.category_id; let partnerId = t.partner_id || null;
+    const f = ov.querySelector('#txf'); let type = t.type; let catTouched = !!t.category_id; let partnerId = t.partner_id || null; let partnerChosen = !!existing || !!t.partner_id;
     const drawPartners = () => {
       const box = ov.querySelector('#pChips'); const list = partnersOf(f.workspace_id.value);
       if (type !== 'expense') { box.innerHTML = ''; return; }
       if (partnerId && !list.some((p) => p.id === partnerId)) partnerId = null;
-      box.innerHTML = `<div class="field">On whose name<div class="chips" style="margin-top:4px"><button type="button" class="chip ${!partnerId ? 'on' : ''}" data-p="">Business</button>${list.map((p) => `<button type="button" class="chip ${partnerId === p.id ? 'on' : ''}" data-p="${p.id}">${esc(p.name)}</button>`).join('')}<button type="button" class="chip" data-addp>+ Partner</button></div></div>`;
-      box.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { partnerId = b.dataset.p || null; drawPartners(); auto(); });
-      box.querySelector('[data-addp]').onclick = async () => { const name = await askName(); if (!name) return; try { const p = await addPartner(f.workspace_id.value, name); partnerId = p.id; drawPartners(); auto(); } catch (e) { toastError(e); } };
+      box.innerHTML = `<div class="field">Whose expense?${!partnerChosen && list.length ? ' <span class="neg">choose one</span>' : ''}<div class="chips" style="margin-top:4px">${list.map((p) => `<button type="button" class="chip ${partnerChosen && partnerId === p.id ? 'on' : ''}" data-p="${p.id}">${esc(p.name)}</button>`).join('')}<button type="button" class="chip ${partnerChosen && !partnerId ? 'on' : ''}" data-p="">Business</button><button type="button" class="chip" data-addp>+ Partner</button></div></div>`;
+      box.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { partnerId = b.dataset.p || null; partnerChosen = true; drawPartners(); auto(); });
+      box.querySelector('[data-addp]').onclick = async () => { const name = await askName(); if (!name) return; try { const p = await addPartner(f.workspace_id.value, name); partnerId = p.id; partnerChosen = true; drawPartners(); auto(); } catch (e) { toastError(e); } };
     };
     const askName = () => new Promise((res) => { const box = ov.querySelector('#pChips'); const wrap = document.createElement('div'); wrap.className = 'row'; wrap.style.marginTop = '6px'; wrap.innerHTML = '<input type="text" maxlength="60" placeholder="Partner name" style="flex:1;min-height:38px"><button type="button" class="btn sm primary">Add</button>'; box.appendChild(wrap); const i = wrap.querySelector('input'); i.focus(); const done = () => { const v = i.value.trim(); wrap.remove(); res(v); }; wrap.querySelector('button').onclick = done; i.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); done(); } }; });
     const auto = () => {
@@ -248,7 +248,9 @@ export function txForm(existing = null, preset = {}) {
     ov.querySelector('#tseg').onclick = (e) => { const b = e.target.closest('button'); if (b) { setType(b.dataset.t); (f.quick || (f.amount.value ? f.description : f.amount)).focus(); if (f.quick) f.quick.oninput(); } };
     f.xtype.onchange = () => setType(f.xtype.value);
     if (f.quick) f.quick.oninput = () => { const q = parseQuick(f.quick.value); f.amount.value = q ? q.amount : ''; f.description.value = q ? q.description : '';
-      if (q && /^\s*\+/.test(f.quick.value) && type !== 'income') setType('income'); auto();
+      if (q && /^\s*\+/.test(f.quick.value) && type !== 'income') setType('income');
+      const dp = q && type === 'expense' ? detectPartner(q.description, f.workspace_id.value) : null; if (dp && (!partnerChosen || partnerId !== dp.id)) { partnerId = dp.id; partnerChosen = true; drawPartners(); }
+      auto();
       ov.querySelector('#autoLine').textContent = q && q.description ? `${type === 'income' ? 'Income' : 'Expense'} ${money(q.amount)} · ${q.description} · ` + ov.querySelector('#autoLine').textContent : 'Type the amount, then what it was for. Start with + for income.'; };
     f.description.oninput = auto; f.workspace_id.onchange = () => { drawPartners(); auto(); }; f.day.onchange = auto; f.time.onchange = auto;
     f.category_id.onchange = () => { catTouched = true; auto(); };
@@ -261,6 +263,7 @@ export function txForm(existing = null, preset = {}) {
       if (!(Number(v.amount) > 0) && !f.quick) errs.push('Enter an amount greater than 0.');
       if (!(Number(v.amount) > 0) || !v.description.trim()) errs.push(f.quick ? 'Type the amount, then what it was for — e.g. 5300 Facebook ads' : type === 'income' ? 'Add where it came from.' : 'Add what it was for.');
       if (isNaN(when)) errs.push('Choose a valid date.');
+      if (type === 'expense' && partnersOf(v.workspace_id).length && !partnerChosen) errs.push('Choose whose expense this is (a partner or Business).');
       if (errs.length) { const b = ov.querySelector('#txErr'); b.hidden = false; b.textContent = errs.join(' '); return; }
       const isIE = type === 'income' || type === 'expense';
       const row = { workspace_id: v.workspace_id, partner_id: type === 'expense' ? partnerId : null, type, amount: v.amount, description: v.description.trim(), occurred_at: when,

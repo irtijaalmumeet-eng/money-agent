@@ -30,7 +30,8 @@ export function toast(msg, opts = {}) {
   const el = document.createElement('div'); el.className = 'toast' + (opts.error ? ' err' : '');
   el.innerHTML = `<span>${esc(msg)}</span>`;
   if (opts.action) { const b = document.createElement('button'); b.textContent = opts.action.label; b.onclick = () => { el.remove(); opts.action.run(); }; el.appendChild(b); }
-  document.getElementById('toasts').appendChild(el);
+  const box = document.getElementById('toasts'); while (box.children.length >= 1) box.firstChild.remove(); // only the latest message
+  box.appendChild(el);
   setTimeout(() => el.remove(), opts.ms || (opts.action ? 7000 : opts.error ? 6000 : 2600));
 }
 export const toastError = (e) => toast(e?.message || String(e), { error: true });

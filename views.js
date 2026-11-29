@@ -98,26 +98,54 @@ function proposalCard(drafts, onDone) {
   });
   return wrap;
 }
-let quickPartner = null, quickWs = null;
+let viewPartner = '', quickWs = null;
 function quickAdd(container) {
   if (state.ws !== 'all' && !isShared(state.ws)) quickWs = state.ws; else if (!quickWs || !ownWs().some((w) => w.id === quickWs)) quickWs = writeWs();
   const wsId = quickWs; const plist = partnersOf(wsId); const mine = ownWs();
-  if (quickPartner && !plist.some((p) => p.id === quickPartner)) quickPartner = null;
+  if (viewPartner && viewPartner !== 'none' && !plist.some((p) => p.id === viewPartner)) viewPartner = '';
+  const M = monthCtx(appUi.month);
   container.innerHTML = `<form class="quick" id="qa">${icon('plus')}<input type="text" id="qaIn" maxlength="300" autocomplete="off" placeholder="5300 Facebook ads  ·  +8000 Daraz order for income" aria-label="Amount and what for"><button class="btn primary sm" type="submit" aria-label="Save">${icon('check')}</button></form>
-    ${state.ws === 'all' && mine.length > 1 ? `<div class="chips" id="qaW" style="margin-top:8px"><span class="note" style="align-self:center">Profile:</span>${mine.map((w) => `<button type="button" class="chip ${w.id === wsId ? 'on' : ''}" data-w="${w.id}">${esc(w.name)}</button>`).join('')}</div>` : ''}
-    ${plist.length ? `<div class="chips" id="qaP" style="margin-top:8px"><span class="note" style="align-self:center">Expense on:</span><button type="button" class="chip ${!quickPartner ? 'on' : ''}" data-p="">Business</button>${plist.map((p) => `<button type="button" class="chip ${quickPartner === p.id ? 'on' : ''}" data-p="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
-    <div id="qaOut" class="note" style="margin-top:6px;min-height:1.2em"></div>`;
-  const f = container.querySelector('#qa'), out = container.querySelector('#qaOut');
-  container.querySelectorAll('#qaW [data-w]').forEach((b) => b.onclick = () => { quickWs = b.dataset.w; quickPartner = null; const v = f.qaIn.value; quickAdd(container); const i = container.querySelector('#qaIn'); i.value = v; i.dispatchEvent(new Event('input')); i.focus(); });
-  container.querySelectorAll('#qaP [data-p]').forEach((b) => b.onclick = () => { quickPartner = b.dataset.p || null; container.querySelectorAll('#qaP [data-p]').forEach((x) => x.classList.toggle('on', x === b)); hint(); f.qaIn.focus(); });
-  const hint = () => { const q = parseQuick(f.qaIn.value); const c = q && q.description ? guessCategory(q.description, q.type) : null;
-    const pn = q && q.type === 'expense' ? (quickPartner ? partnerName(quickPartner) : (detectPartner(q.description, wsId) || {}).name) : '';
-    out.textContent = !f.qaIn.value.trim() ? '' : q && q.description ? `Will save: ${q.type === 'income' ? 'income' : 'expense'} ${money(q.amount)} · ${q.description}${c ? ' · ' + c.name : ''}${pn ? ' · on ' + pn : ''} · ${wsName(wsId)} · now` : 'Type the amount, then what it was for.'; };
+    <div id="qaAsk"></div>
+    <div id="qaOut" class="note" style="margin-top:6px;min-height:1.2em"></div>
+    ${state.ws === 'all' && mine.length > 1 ? `<div class="chips" id="qaW" style="margin-top:4px"><span class="note" style="align-self:center">Profile:</span>${mine.map((w) => `<button type="button" class="chip ${w.id === wsId ? 'on' : ''}" data-w="${w.id}">${esc(w.name)}</button>`).join('')}</div>` : ''}
+    ${plist.length ? `<div class="chips" id="qaP" style="margin-top:8px"><span class="note" style="align-self:center">Show expenses of:</span><button type="button" class="chip ${!viewPartner ? 'on' : ''}" data-v="">Everyone</button>${plist.map((p) => `<button type="button" class="chip ${viewPartner === p.id ? 'on' : ''}" data-v="${p.id}">${esc(p.name)}</button>`).join('')}<button type="button" class="chip ${viewPartner === 'none' ? 'on' : ''}" data-v="none">Business only</button></div>
+      <div id="qaView"></div>` : ''}`;
+  const f = container.querySelector('#qa'), out = container.querySelector('#qaOut'), ask = container.querySelector('#qaAsk');
+  // --- partner view: their total and list for the selected month
+  const drawView = () => {
+    const box = container.querySelector('#qaView'); if (!box) return;
+    if (!viewPartner) { box.innerHTML = ''; return; }
+    const rows = state.txs.filter((t) => t.workspace_id === wsId && t.type === 'expense' && F.inRange(t, M.from, M.to) && (viewPartner === 'none' ? !t.partner_id : t.partner_id === viewPartner))
+      .sort((x, y) => (x.occurred_at < y.occurred_at ? 1 : -1));
+    const total = rows.reduce((a, t) => a + F.toCents(t.amount), 0) / 100; const name = viewPartner === 'none' ? 'Business (no partner)' : partnerName(viewPartner);
+    box.innerHTML = `<div class="card" style="margin-top:10px"><div class="card-head"><div><h2>${esc(name)} — ${esc(M.label)}</h2><p>${rows.length} expense${rows.length === 1 ? '' : 's'} · total <b class="neg">${money(total)}</b></p></div><button type="button" class="btn sm" id="qaAll">See all in Transactions</button></div>
+      ${rows.length ? txRows(rows.slice(0, 15), { group: false }) : `<p class="mute" style="margin:0">No expenses on ${esc(name)} in ${esc(M.label)}.</p>`}${rows.length > 15 ? '<p class="note">Showing the latest 15.</p>' : ''}</div>`;
+    box.querySelector('#qaAll').onclick = () => { Object.assign(txFilter, { from: M.from, to: M.to, type: 'expense', cat: '', pay: '', q: '', partner: viewPartner }); if (location.hash === '#transactions') render(); else location.hash = 'transactions'; };
+  };
+  drawView();
+  container.querySelectorAll('#qaW [data-w]').forEach((b) => b.onclick = () => { quickWs = b.dataset.w; viewPartner = ''; const v = f.qaIn.value; quickAdd(container); const i = container.querySelector('#qaIn'); i.value = v; i.dispatchEvent(new Event('input')); i.focus(); });
+  container.querySelectorAll('#qaP [data-v]').forEach((b) => b.onclick = () => { viewPartner = b.dataset.v; container.querySelectorAll('#qaP [data-v]').forEach((x) => x.classList.toggle('on', x === b)); drawView(); });
+  const hint = () => { ask.innerHTML = ''; const q = parseQuick(f.qaIn.value); const c = q && q.description ? guessCategory(q.description, q.type) : null;
+    const pn = q && q.type === 'expense' ? (detectPartner(q.description, wsId) || {}).name : '';
+    out.textContent = !f.qaIn.value.trim() ? '' : q && q.description ? `${q.type === 'income' ? 'Income' : 'Expense'} ${money(q.amount)} · ${q.description}${c ? ' · ' + c.name : ''}${pn ? ' · on ' + pn : ''} · ${wsName(wsId)}${q.type === 'expense' && plist.length && !pn ? ' — press Enter, then choose whose expense' : ''}` : 'Type the amount, then what it was for.'; };
   f.qaIn.oninput = hint;
+  const save = async (text, partner) => {
+    try { await quickSave(text, partner, wsId); f.qaIn.value = ''; out.textContent = ''; ask.innerHTML = ''; const el = document.getElementById('qaIn'); if (el) el.focus(); }
+    catch (err) { out.textContent = err.message; }
+  };
   f.onsubmit = async (e) => {
     e.preventDefault(); const text = f.qaIn.value.trim(); if (!text) return;
-    try { await busy(f.querySelector('button'), () => quickSave(text, quickPartner, wsId)); f.qaIn.value = ''; out.textContent = ''; const el = document.getElementById('qaIn'); if (el) el.focus(); }
-    catch (err) { out.textContent = err.message; }
+    const q = parseQuick(text);
+    // Expense in a profile with partners and no name typed: ask whose expense it is
+    if (q && q.description && q.type === 'expense' && plist.length && !detectPartner(q.description, wsId)) {
+      const order = viewPartner && viewPartner !== 'none' ? [...plist.filter((p) => p.id === viewPartner), ...plist.filter((p) => p.id !== viewPartner)] : plist;
+      ask.innerHTML = `<div class="confirm" style="margin-top:10px;gap:8px"><b>Whose expense is ${money(q.amount)} · ${esc(q.description)}?</b>
+        <div class="chips">${order.map((p) => `<button type="button" class="chip" data-ask="${p.id}" style="font-weight:600">${esc(p.name)}</button>`).join('')}<button type="button" class="chip" data-ask="none">Business</button><button type="button" class="btn ghost sm" data-ask="cancel">Cancel</button></div></div>`;
+      ask.querySelectorAll('[data-ask]').forEach((b) => b.onclick = () => { const v = b.dataset.ask; if (v === 'cancel') { ask.innerHTML = ''; f.qaIn.focus(); return; } ask.querySelectorAll('button').forEach((x) => x.disabled = true); save(text, v); });
+      ask.querySelector('[data-ask]').focus();
+      return;
+    }
+    await busy(f.querySelector('button'), () => save(text, null)).catch(() => {});
   };
 }
 
