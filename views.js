@@ -52,7 +52,7 @@ function txRows(rows, { group = true, actions = true } = {}) {
     const cls = t.type === 'income' ? 'pos' : t.type === 'expense' ? 'neg' : '';
     html += `<tr data-id="${t.id}">
       <td class="hide-m small mute" style="white-space:nowrap">${date(t.occurred_at)}<br>${time(t.occurred_at)}</td>
-      <td><div class="desc">${esc(t.description)}<small>${esc([catName(t.category_id) || (t.type === 'income' || t.type === 'expense' ? 'No category' : TYPE_LABEL[t.type]), t.partner_id ? 'on ' + partnerName(t.partner_id) : '', state.ws === 'all' ? wsName(t.workspace_id) : '', t.payment_method, t.income_source_name, t.notes].filter(Boolean).join(' · '))}</small></div></td>
+      <td><div class="desc">${esc(t.description)}${t.partner_id ? ` <span class="badge" style="background:var(--brand-soft);color:var(--ink)">${esc(partnerName(t.partner_id))}</span>` : ''}<small>${esc([catName(t.category_id) || (t.type === 'income' || t.type === 'expense' ? 'No category' : TYPE_LABEL[t.type]), state.ws === 'all' ? wsName(t.workspace_id) : '', t.payment_method, t.income_source_name, t.notes].filter(Boolean).join(' · '))}</small></div></td>
       <td class="hide-m">${esc(catName(t.category_id) || '—')}</td>
       <td class="hide-m small">${esc(t.payment_method || '—')}</td>
       <td class="hide-m"><span class="badge ${t.type === 'income' ? 'income' : t.type === 'expense' ? 'expense' : ''}">${TYPE_LABEL[t.type]}</span>${t.source !== 'manual' ? ` <span class="badge">${SOURCE_LABEL[t.source] || t.source}</span>` : ''}</td>
@@ -63,12 +63,15 @@ function txRows(rows, { group = true, actions = true } = {}) {
   return `<div class="table-wrap"><table class="t stack"><thead><tr><th>Date · time</th><th>Description</th><th>Category</th><th>Payment</th><th>Type</th><th class="r">Amount</th><th></th></tr></thead><tbody>${html}</tbody></table></div>`;
 }
 function bindTxTable(scope) {
-  scope.addEventListener('click', (e) => {
+  // The page element is reused between renders: replace the handler instead of stacking a new one each time
+  if (scope._txClick) scope.removeEventListener('click', scope._txClick);
+  scope._txClick = (e) => {
     const ed = e.target.closest('[data-edit]'), dl = e.target.closest('[data-del]');
     if (ed) { const t = V().txs.find((x) => x.id === ed.dataset.edit); if (t) txForm(t); return; }
     if (dl) { const t = V().txs.find((x) => x.id === dl.dataset.del); if (t) removeTx(t); return; }
     const tr = e.target.closest('tr[data-id]'); if (tr && !readOnly() && window.matchMedia('(max-width:720px)').matches) { const t = V().txs.find((x) => x.id === tr.dataset.id); if (t) txForm(t); }
-  });
+  };
+  scope.addEventListener('click', scope._txClick);
 }
 
 // ---------- AI quick add + confirmation card ----------
@@ -95,22 +98,25 @@ function proposalCard(drafts, onDone) {
   });
   return wrap;
 }
-let quickPartner = null;
+let quickPartner = null, quickWs = null;
 function quickAdd(container) {
-  const wsId = writeWs(); const plist = state.ws !== 'all' ? partnersOf(wsId) : [];
+  if (state.ws !== 'all' && !isShared(state.ws)) quickWs = state.ws; else if (!quickWs || !ownWs().some((w) => w.id === quickWs)) quickWs = writeWs();
+  const wsId = quickWs; const plist = partnersOf(wsId); const mine = ownWs();
   if (quickPartner && !plist.some((p) => p.id === quickPartner)) quickPartner = null;
   container.innerHTML = `<form class="quick" id="qa">${icon('plus')}<input type="text" id="qaIn" maxlength="300" autocomplete="off" placeholder="5300 Facebook ads  ·  +8000 Daraz order for income" aria-label="Amount and what for"><button class="btn primary sm" type="submit" aria-label="Save">${icon('check')}</button></form>
+    ${state.ws === 'all' && mine.length > 1 ? `<div class="chips" id="qaW" style="margin-top:8px"><span class="note" style="align-self:center">Profile:</span>${mine.map((w) => `<button type="button" class="chip ${w.id === wsId ? 'on' : ''}" data-w="${w.id}">${esc(w.name)}</button>`).join('')}</div>` : ''}
     ${plist.length ? `<div class="chips" id="qaP" style="margin-top:8px"><span class="note" style="align-self:center">Expense on:</span><button type="button" class="chip ${!quickPartner ? 'on' : ''}" data-p="">Business</button>${plist.map((p) => `<button type="button" class="chip ${quickPartner === p.id ? 'on' : ''}" data-p="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
     <div id="qaOut" class="note" style="margin-top:6px;min-height:1.2em"></div>`;
   const f = container.querySelector('#qa'), out = container.querySelector('#qaOut');
+  container.querySelectorAll('#qaW [data-w]').forEach((b) => b.onclick = () => { quickWs = b.dataset.w; quickPartner = null; const v = f.qaIn.value; quickAdd(container); const i = container.querySelector('#qaIn'); i.value = v; i.dispatchEvent(new Event('input')); i.focus(); });
   container.querySelectorAll('#qaP [data-p]').forEach((b) => b.onclick = () => { quickPartner = b.dataset.p || null; container.querySelectorAll('#qaP [data-p]').forEach((x) => x.classList.toggle('on', x === b)); hint(); f.qaIn.focus(); });
   const hint = () => { const q = parseQuick(f.qaIn.value); const c = q && q.description ? guessCategory(q.description, q.type) : null;
-    const pn = q && q.type === 'expense' ? (quickPartner ? partnerName(quickPartner) : (detectPartner(q.description, writeWs()) || {}).name) : '';
-    out.textContent = !f.qaIn.value.trim() ? '' : q && q.description ? `Will save: ${q.type === 'income' ? 'income' : 'expense'} ${money(q.amount)} · ${q.description}${c ? ' · ' + c.name : ''}${pn ? ' · on ' + pn : ''} · ${wsName(writeWs())} · now` : 'Type the amount, then what it was for.'; };
+    const pn = q && q.type === 'expense' ? (quickPartner ? partnerName(quickPartner) : (detectPartner(q.description, wsId) || {}).name) : '';
+    out.textContent = !f.qaIn.value.trim() ? '' : q && q.description ? `Will save: ${q.type === 'income' ? 'income' : 'expense'} ${money(q.amount)} · ${q.description}${c ? ' · ' + c.name : ''}${pn ? ' · on ' + pn : ''} · ${wsName(wsId)} · now` : 'Type the amount, then what it was for.'; };
   f.qaIn.oninput = hint;
   f.onsubmit = async (e) => {
     e.preventDefault(); const text = f.qaIn.value.trim(); if (!text) return;
-    try { await busy(f.querySelector('button'), () => quickSave(text, quickPartner)); f.qaIn.value = ''; out.textContent = ''; const el = document.getElementById('qaIn'); if (el) el.focus(); }
+    try { await busy(f.querySelector('button'), () => quickSave(text, quickPartner, wsId)); f.qaIn.value = ''; out.textContent = ''; const el = document.getElementById('qaIn'); if (el) el.focus(); }
     catch (err) { out.textContent = err.message; }
   };
 }

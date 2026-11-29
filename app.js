@@ -163,12 +163,12 @@ export function detectPartner(text, wsId) {
   const t = ' ' + String(text || '').toLowerCase() + ' ';
   return partnersOf(wsId).find((p) => new RegExp('[\\s,.;:-]' + p.name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\\s,.;:-]').test(t)) || null;
 }
-export async function quickSave(text, partnerId = null) {
+export async function quickSave(text, partnerId = null, wsId = null) {
   const q = parseQuick(text);
   if (!q) throw new Error('Type the amount and what it was for, e.g. 5300 Facebook ads');
   if (!q.description) throw new Error('Add what it was for after the amount, e.g. 5300 Facebook ads');
   const cat = guessCategory(q.description, q.type);
-  const ws = writeWs(); const partner = q.type === 'expense' ? (partnersOf(ws).find((p) => p.id === partnerId) || detectPartner(q.description, ws)) : null;
+  const ws = writeWs(wsId); const partner = q.type === 'expense' ? (partnersOf(ws).find((p) => p.id === partnerId) || detectPartner(q.description, ws)) : null;
   if (partner && !partnerId) { const cleaned = q.description.replace(new RegExp('(^|\\s)' + partner.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)', 'i'), ' ').replace(/\s+/g, ' ').trim(); if (cleaned) q.description = cleaned; }
   const row = { workspace_id: ws, partner_id: partner ? partner.id : null, type: q.type, amount: q.amount, description: q.description.slice(0, 200), occurred_at: new Date(), category_id: cat ? cat.id : null, source: 'manual' };
   if (q.type === 'income') row.income_source_id = (await addSource(q.description.slice(0, 80))).id;
@@ -189,6 +189,7 @@ export function guessCategory(desc, type) {
 
 export function txForm(existing = null, preset = {}) {
   if (existing && isShared(existing.workspace_id)) return; // view-only
+  if (document.querySelector('.overlay #txf')) return; // never open two forms at once
   const t = existing ? { ...existing } : { type: 'expense', occurred_at: new Date().toISOString(), ...preset };
   const d = new Date(t.occurred_at);
   const dayVal = dayKey(d), timeVal = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
