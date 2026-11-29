@@ -1,0 +1,252 @@
+// Data layer: Supabase auth + every read/write. All rows are protected by Row Level Security,
+// so a signed-in user can only ever load or change their own data.
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { setCurrency } from './fmt.js';
+
+export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+});
+
+export const state = {
+  user: null, profile: null, loaded: false,
+  txs: [], cats: [], catMap: new Map(), sources: [], srcMap: new Map(),
+  invs: [], invTxs: [], prices: [], budgets: [], goals: [], recurring: [], dataSources: [], imports: [],
+};
+
+const listeners = new Set();
+export const onChange = (fn) => listeners.add(fn);
+const emit = () => listeners.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
+
+function check({ data, error }) {
+  if (error) { const e = new Error(friendly(error)); e.raw = error; throw e; }
+  return data;
+}
+function friendly(err) {
+  const m = err.message || String(err);
+  if (/JWT|session|not authenticated/i.test(m)) return 'Your session expired — please sign in again.';
+  if (/violates check constraint/i.test(m)) return 'Some values are not valid (check amounts and text lengths).';
+  if (/duplicate key/i.test(m)) return 'That item already exists.';
+  if (/Failed to fetch|NetworkError/i.test(m)) return 'No connection to the server. Check your internet and try again.';
+  return m;
+}
+
+async function fetchAll(table, order = 'created_at', asc = true) {
+  const out = []; const size = 1000;
+  for (let from = 0; ; from += size) {
+    const rows = check(await sb.from(table).select('*').order(order, { ascending: asc }).range(from, from + size - 1));
+    out.push(...rows); if (rows.length < size) break;
+  }
+  return out;
+}
+
+// ---------------- Auth ----------------
+export async function getSession() { const { data } = await sb.auth.getSession(); return data.session; }
+export const signIn = async (email, password) => check(await sb.auth.signInWithPassword({ email, password }));
+export const signUp = async (email, password) => check(await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } }));
+export const sendReset = async (email) => check(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }));
+export const updatePassword = async (password) => check(await sb.auth.updateUser({ password }));
+export const signOut = async () => { await sb.auth.signOut(); };
+
+// ---------------- Load ----------------
+let recurringChecked = false;
+export async function loadAll() {
+  const { data: { user } } = await sb.auth.getUser();
+  if (!user) throw new Error('Not signed in');
+  state.user = user;
+  if (!recurringChecked) { recurringChecked = true; try { await sb.rpc('process_recurring'); } catch (e) { console.warn('recurring', e); } }
+  const [profile, cats, sources, txs, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports] = await Promise.all([
+    sb.from('profiles').select('*').eq('id', user.id).maybeSingle().then(check),
+    fetchAll('categories', 'sort_order'), fetchAll('income_sources', 'name'),
+    fetchAll('transactions', 'occurred_at', false), fetchAll('investments'), fetchAll('investment_transactions', 'occurred_at'),
+    fetchAll('investment_prices', 'recorded_at'), fetchAll('budgets'), fetchAll('financial_goals'),
+    fetchAll('recurring_transactions', 'next_date'), fetchAll('data_sources'), fetchAll('import_batches', 'created_at', false),
+  ]);
+  state.profile = profile || { id: user.id, currency: 'EUR', opening_balance: 0, opening_savings: 0, ai_model: 'claude-haiku-5-5' };
+  if (!profile) { try { await sb.from('profiles').insert({ id: user.id }); } catch (e) { /* trigger normally creates it */ } }
+  setCurrency(state.profile.currency);
+  Object.assign(state, { cats, sources, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports });
+  state.catMap = new Map(cats.map((c) => [c.id, c]));
+  state.srcMap = new Map(sources.map((s) => [s.id, s]));
+  state.txs = txs.map(decorate);
+  state.loaded = true;
+  emit();
+}
+function decorate(t) { const s = state.srcMap.get(t.income_source_id); return { ...t, income_source_name: s ? s.name : null }; }
+
+async function reload(...tables) {
+  const map = {
+    transactions: async () => { state.txs = (await fetchAll('transactions', 'occurred_at', false)).map(decorate); },
+    categories: async () => { state.cats = await fetchAll('categories', 'sort_order'); state.catMap = new Map(state.cats.map((c) => [c.id, c])); },
+    income_sources: async () => { state.sources = await fetchAll('income_sources', 'name'); state.srcMap = new Map(state.sources.map((s) => [s.id, s])); state.txs = state.txs.map(decorate); },
+    investments: async () => { state.invs = await fetchAll('investments'); },
+    investment_transactions: async () => { state.invTxs = await fetchAll('investment_transactions', 'occurred_at'); },
+    investment_prices: async () => { state.prices = await fetchAll('investment_prices', 'recorded_at'); },
+    budgets: async () => { state.budgets = await fetchAll('budgets'); },
+    financial_goals: async () => { state.goals = await fetchAll('financial_goals'); },
+    recurring_transactions: async () => { state.recurring = await fetchAll('recurring_transactions', 'next_date'); },
+    data_sources: async () => { state.dataSources = await fetchAll('data_sources'); },
+    import_batches: async () => { state.imports = await fetchAll('import_batches', 'created_at', false); },
+    profiles: async () => { state.profile = check(await sb.from('profiles').select('*').eq('id', state.user.id).single()); setCurrency(state.profile.currency); },
+  };
+  await Promise.all(tables.map((t) => map[t]()));
+  emit();
+}
+
+// ---------------- Validation ----------------
+const TYPES = ['income', 'expense', 'savings_deposit', 'savings_withdrawal'];
+export function validateTx(t) {
+  const errs = [];
+  const amount = Number(t.amount);
+  if (!isFinite(amount) || amount <= 0) errs.push('Amount must be greater than 0.');
+  if (amount >= 1e11) errs.push('Amount is too large.');
+  if (!TYPES.includes(t.type)) errs.push('Choose a type.');
+  if (!t.description || !String(t.description).trim()) errs.push('Add a description.');
+  if (String(t.description || '').length > 200) errs.push('Description is too long (max 200).');
+  const d = new Date(t.occurred_at); if (isNaN(d)) errs.push('Date is not valid.');
+  if (t.category_id && !state.catMap.has(t.category_id)) errs.push('Unknown category.');
+  return errs;
+}
+function cleanTx(t) {
+  return {
+    occurred_at: new Date(t.occurred_at).toISOString(), description: String(t.description).trim().slice(0, 200),
+    amount: Math.round(Number(t.amount) * 100) / 100, type: t.type, category_id: t.category_id || null,
+    income_source_id: t.income_source_id || null, payment_method: t.payment_method ? String(t.payment_method).slice(0, 40) : null,
+    notes: t.notes ? String(t.notes).slice(0, 1000) : null, source: t.source || 'manual',
+    ...(t.external_id ? { external_id: t.external_id } : {}), ...(t.import_batch_id ? { import_batch_id: t.import_batch_id } : {}),
+  };
+}
+
+// ---------------- Transactions ----------------
+export async function addTransactions(list) {
+  const rows = list.map((t) => { const e = validateTx(t); if (e.length) throw new Error(e.join(' ')); return cleanTx(t); });
+  for (let i = 0; i < rows.length; i += 500) check(await sb.from('transactions').upsert(rows.slice(i, i + 500), { onConflict: 'user_id,external_id', ignoreDuplicates: true }).select('id'));
+  await reload('transactions');
+}
+export async function insertTransactions(list) {
+  const rows = list.map((t) => { const e = validateTx(t); if (e.length) throw new Error(e.join(' ')); return cleanTx(t); });
+  for (let i = 0; i < rows.length; i += 500) check(await sb.from('transactions').insert(rows.slice(i, i + 500)));
+  await reload('transactions');
+}
+export async function updateTransaction(id, t) {
+  const e = validateTx(t); if (e.length) throw new Error(e.join(' '));
+  const row = cleanTx(t); delete row.source;
+  check(await sb.from('transactions').update(row).eq('id', id)); await reload('transactions');
+}
+export async function deleteTransaction(id) { check(await sb.from('transactions').delete().eq('id', id)); await reload('transactions'); }
+export async function restoreTransaction(t) {
+  const { id, user_id, created_at, updated_at, income_source_name, ...rest } = t;
+  check(await sb.from('transactions').insert({ ...rest })); await reload('transactions');
+}
+
+// ---------------- Categories & sources ----------------
+export async function addCategory(name, kind = 'expense', color = null) {
+  name = String(name || '').trim(); if (!name) throw new Error('Name is required.');
+  const row = check(await sb.from('categories').insert({ name, kind, color, sort_order: 200 }).select().single());
+  await reload('categories'); return row;
+}
+export async function renameCategory(id, name) { name = String(name || '').trim(); if (!name) throw new Error('Name is required.'); check(await sb.from('categories').update({ name }).eq('id', id)); await reload('categories'); }
+export async function deleteCategory(id) { check(await sb.from('categories').delete().eq('id', id)); await reload('categories', 'transactions', 'budgets'); }
+export async function addSource(name) {
+  name = String(name || '').trim(); if (!name) throw new Error('Name is required.');
+  const existing = state.sources.find((s) => s.name.toLowerCase() === name.toLowerCase()); if (existing) return existing;
+  const row = check(await sb.from('income_sources').insert({ name }).select().single()); await reload('income_sources'); return row;
+}
+export async function deleteSource(id) { check(await sb.from('income_sources').delete().eq('id', id)); await reload('income_sources', 'transactions'); }
+export function findCategory(name, kind) {
+  if (!name) return null; const n = String(name).toLowerCase().trim();
+  const list = state.cats.filter((c) => !kind || c.kind === kind);
+  return list.find((c) => c.name.toLowerCase() === n) || list.find((c) => c.name.toLowerCase().includes(n) || n.includes(c.name.toLowerCase())) || null;
+}
+
+// ---------------- Investments ----------------
+export async function addInvestment(inv) {
+  if (!inv.name || !String(inv.name).trim()) throw new Error('Name is required.');
+  const row = check(await sb.from('investments').insert({
+    name: String(inv.name).trim().slice(0, 100), asset_type: inv.asset_type, symbol: inv.symbol || null,
+    tracking: inv.tracking, notes: inv.notes || null,
+  }).select().single());
+  await reload('investments'); return row;
+}
+export async function updateInvestment(id, patch) { check(await sb.from('investments').update(patch).eq('id', id)); await reload('investments'); }
+export async function deleteInvestment(id) { check(await sb.from('investments').delete().eq('id', id)); await reload('investments', 'investment_transactions', 'investment_prices'); }
+export async function addInvestmentTx(t) {
+  const amount = Number(t.amount), fees = Number(t.fees || 0);
+  if (!isFinite(amount) || amount < 0) throw new Error('Amount must be 0 or more.');
+  if (!isFinite(fees) || fees < 0) throw new Error('Fees must be 0 or more.');
+  if ((t.kind === 'buy' || t.kind === 'sell') && !(Number(t.quantity) > 0)) throw new Error('Quantity must be greater than 0.');
+  if (t.kind === 'sell') {
+    const held = state.invTxs.filter((x) => x.investment_id === t.investment_id).reduce((q, x) => q + (x.kind === 'buy' ? +x.quantity : x.kind === 'sell' ? -x.quantity : 0), 0);
+    if (Number(t.quantity) > held + 1e-9) throw new Error(`You only hold ${held} units.`);
+  }
+  check(await sb.from('investment_transactions').insert({
+    investment_id: t.investment_id, kind: t.kind, occurred_at: new Date(t.occurred_at).toISOString(),
+    quantity: t.quantity ? Number(t.quantity) : null, price: t.price !== '' && t.price != null ? Number(t.price) : null,
+    amount: Math.round(amount * 100) / 100, fees: Math.round(fees * 100) / 100, affects_balance: t.affects_balance !== false, notes: t.notes || null,
+  }));
+  await reload('investment_transactions');
+}
+export async function deleteInvestmentTx(id) { check(await sb.from('investment_transactions').delete().eq('id', id)); await reload('investment_transactions'); }
+export async function setInvestmentPrice(inv, { price, value }) {
+  const now = new Date().toISOString();
+  if (inv.tracking === 'units') { if (!(Number(price) >= 0)) throw new Error('Enter a valid price.'); }
+  else if (!(Number(value) >= 0)) throw new Error('Enter a valid value.');
+  const patch = inv.tracking === 'units' ? { current_price: Number(price) } : { current_value: Math.round(Number(value) * 100) / 100 };
+  check(await sb.from('investments').update({ ...patch, price_source: 'manual', price_updated_at: now }).eq('id', inv.id));
+  check(await sb.from('investment_prices').insert({ investment_id: inv.id, price: patch.current_price ?? null, value: patch.current_value ?? null, source: 'manual', recorded_at: now }));
+  await reload('investments', 'investment_prices');
+}
+
+// ---------------- Budgets & goals ----------------
+export async function setBudget({ kind, category_id = null, month = null, amount }) {
+  let q = sb.from('budgets').delete().eq('kind', kind);
+  q = category_id ? q.eq('category_id', category_id) : q.is('category_id', null);
+  q = month ? q.eq('month', month) : q.is('month', null);
+  check(await q);
+  if (amount != null && amount !== '' && Number(amount) > 0) check(await sb.from('budgets').insert({ kind, category_id, month, amount: Math.round(Number(amount) * 100) / 100 }));
+  await reload('budgets');
+}
+export async function deleteBudget(id) { check(await sb.from('budgets').delete().eq('id', id)); await reload('budgets'); }
+export async function saveGoal(g) {
+  const row = { name: String(g.name || '').trim(), target_amount: Number(g.target_amount), saved_amount: Number(g.saved_amount || 0), target_date: g.target_date || null };
+  if (!row.name) throw new Error('Name is required.'); if (!(row.target_amount > 0)) throw new Error('Target must be greater than 0.');
+  if (g.id) check(await sb.from('financial_goals').update(row).eq('id', g.id)); else check(await sb.from('financial_goals').insert(row));
+  await reload('financial_goals');
+}
+export async function deleteGoal(id) { check(await sb.from('financial_goals').delete().eq('id', id)); await reload('financial_goals'); }
+
+// ---------------- Recurring ----------------
+export async function saveRecurring(r) {
+  const row = {
+    description: String(r.description || '').trim(), amount: Number(r.amount), type: r.type, category_id: r.category_id || null,
+    payment_method: r.payment_method || null, frequency: r.frequency, next_date: r.next_date, end_date: r.end_date || null, active: r.active !== false,
+  };
+  if (!row.description) throw new Error('Description is required.'); if (!(row.amount > 0)) throw new Error('Amount must be greater than 0.');
+  if (!row.next_date) throw new Error('Choose the next date.');
+  if (r.id) check(await sb.from('recurring_transactions').update(row).eq('id', r.id)); else check(await sb.from('recurring_transactions').insert(row));
+  const { error } = await sb.rpc('process_recurring'); if (error) console.warn(error);
+  await reload('recurring_transactions', 'transactions');
+}
+export async function deleteRecurring(id) { check(await sb.from('recurring_transactions').delete().eq('id', id)); await reload('recurring_transactions'); }
+
+// ---------------- Profile ----------------
+export async function updateProfile(patch) { check(await sb.from('profiles').update(patch).eq('id', state.user.id)); await reload('profiles'); }
+
+// ---------------- Imports ----------------
+export async function createImport(kind, fileName, count) {
+  let src = state.dataSources.find((d) => d.kind === kind);
+  if (!src) { src = check(await sb.from('data_sources').insert({ kind, name: kind === 'csv' ? 'CSV import' : kind === 'bank_statement' ? 'Bank statement import' : 'Imported from old version' }).select().single()); }
+  const batch = check(await sb.from('import_batches').insert({ source_id: src.id, file_name: fileName, row_count: count }).select().single());
+  check(await sb.from('data_sources').update({ last_sync_at: new Date().toISOString() }).eq('id', src.id));
+  return batch;
+}
+export async function finishImport() { await reload('data_sources', 'import_batches', 'transactions'); }
+export async function undoImport(batchId) { check(await sb.from('import_batches').delete().eq('id', batchId)); await reload('import_batches', 'transactions'); }
+
+export async function deleteAllMyData() {
+  for (const t of ['transactions', 'investment_transactions', 'investment_prices', 'investments', 'budgets', 'financial_goals', 'recurring_transactions', 'import_batches']) {
+    check(await sb.from(t).delete().eq('user_id', state.user.id));
+  }
+  await updateProfile({ opening_balance: 0, opening_savings: 0 });
+  await loadAll();
+}

@@ -1,21 +1,29 @@
-# My Money Agent
+# My Money Agent — AI personal finance dashboard
 
-A private money tracker with an AI assistant. Log expenses and income in plain words, scan receipts, set budgets and get advice.
+Live at **https://mymoneyagent.live**
 
-## Privacy
-- Your entries are stored **only in your own browser** (localStorage). Nothing is sent to this site or to GitHub.
-- The AI features call Anthropic directly from your browser using **your own API key**, which is also stored only in your browser.
-- Optional PIN lock in Settings. It stops casual access on your device but does not encrypt the data.
-- Use **Settings → Download backup** regularly, and **Restore backup** to move to another device.
+A private finance dashboard: income, expenses, daily spending, savings, investments, budgets, reports and an AI assistant that answers only from your own records.
 
-## AI setup
-1. Create an API key at https://console.anthropic.com (API keys).
-2. Open the site → gear icon → paste the key → Save.
+## Architecture
+- **Front end** (this repo, GitHub Pages): plain HTML/CSS/JS modules, Chart.js. No build step.
+- **Database + login**: Supabase (Postgres) — `database-schema.sql`. Every table has Row Level Security: a signed-in user can only read and change their own rows.
+- **AI**: Supabase Edge Function `ai-assistant` — `ai-assistant-function.ts`. Holds the Anthropic key server-side (secret `ANTHROPIC_API_KEY`), checks the user's session, and lets Claude read data **only through tools** (`financial_summary`, `query_transactions`, `get_balances`, …) that the app computes exactly from the user's rows. New transactions proposed by the AI are saved only after the user confirms.
 
-Without a key the app still works in simple mode (manual entries and basic parsing).
+## Files
+| File | What it does |
+|---|---|
+| `finance.js` | All calculations (integer cents): summaries, balances, investments P/L & ROI, budgets, CSV parsing |
+| `store.js` | Supabase auth and every database read/write, with validation |
+| `ai.js` | AI tool implementations + conversation loop |
+| `views.js` | The 9 pages: Overview, Transactions, Income, Expenses, Investments, Budgets, AI Assistant, Reports, Settings |
+| `app.js` | Sign-in, navigation, shared transaction form |
 
-## Install as an app
-Open the site on your phone → browser menu → **Add to Home Screen**.
+## Formulas
+- Net profit = income − expenses (month)
+- Total savings = opening savings + deposits to savings − withdrawals from savings
+- Available balance = opening balance + income − expenses − to savings + from savings − investment purchases + investment sale proceeds
+- Investment P/L = current value + money taken out − money put in; Invested capital = put in − taken out; ROI = P/L ÷ money put in × 100
+- Investment prices are entered manually and labelled with their date (no invented live prices)
 
-## Hosting
-Static files only. Served by GitHub Pages from the `main` branch root.
+## Data sources
+Manual entry, AI assistant (confirmed), CSV / bank-statement CSV import (with undo and de-duplication), recurring transactions. Direct bank feeds need an authorised open-banking provider and are not connected.
