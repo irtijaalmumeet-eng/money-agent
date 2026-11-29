@@ -196,13 +196,17 @@ create policy "own profile" on public.profiles for all to authenticated
 -- Linked rows must belong to the same user (stops pointing at someone else's category/investment)
 create or replace function public.check_owner() returns trigger language plpgsql security invoker as $$
 begin
-  if tg_table_name in ('transactions','recurring_transactions','budgets') and new.category_id is not null
-     and not exists (select 1 from public.categories c where c.id = new.category_id and c.user_id = new.user_id) then
-    raise exception 'category does not belong to user';
-  end if;
-  if tg_table_name in ('investment_transactions','investment_prices')
-     and not exists (select 1 from public.investments i where i.id = new.investment_id and i.user_id = new.user_id) then
-    raise exception 'investment does not belong to user';
+  -- nested IFs: PL/pgSQL must not touch NEW.investment_id on tables that don't have it
+  if tg_table_name in ('transactions','recurring_transactions','budgets') then
+    if new.category_id is not null then
+      if not exists (select 1 from public.categories c where c.id = new.category_id and c.user_id = new.user_id) then
+        raise exception 'category does not belong to user';
+      end if;
+    end if;
+  elsif tg_table_name in ('investment_transactions','investment_prices') then
+    if not exists (select 1 from public.investments i where i.id = new.investment_id and i.user_id = new.user_id) then
+      raise exception 'investment does not belong to user';
+    end if;
   end if;
   return new;
 end $$;

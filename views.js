@@ -1,11 +1,11 @@
 // All dashboard pages. Every figure is computed by finance.js from the rows loaded in store.js.
-import { state, insertTransactions, addTransactions, findCategory, addInvestment, updateInvestment, deleteInvestment, addInvestmentTx, deleteInvestmentTx, setInvestmentPrice,
+import { state, V, ownWs, isShared, readOnly, wsName, writeWs, addWorkspace, updateWorkspace, deleteWorkspace, addMember, removeMember, insertTransactions, addTransactions, findCategory, addInvestment, updateInvestment, deleteInvestment, addInvestmentTx, deleteInvestmentTx, setInvestmentPrice,
   setBudget, saveGoal, deleteGoal, saveRecurring, deleteRecurring, updateProfile, addCategory, renameCategory, deleteCategory, deleteSource,
   createImport, finishImport, undoImport, deleteAllMyData, updatePassword } from './store.js';
 import * as F from './finance.js';
 import { money, signedMoney, pct, plainPct, num, date, dateLong, dateShort, time, monthName, monthShort, esc, TYPE_LABEL, ASSET_LABEL, SOURCE_LABEL, PAYMENT_METHODS } from './fmt.js';
 import { icon, chart, C, PALETTE, modal, toast, toastError, busy, confirmDialog, download, toCSV } from './ui.js';
-import { txForm, removeTx, ui as appUi, setTheme, render } from './app.js';
+import { txForm, removeTx, ui as appUi, setTheme, render, isAdmin } from './app.js';
 import { ask, draftsFromProposal } from './ai.js';
 
 // ================= shared helpers =================
@@ -57,7 +57,7 @@ function txRows(rows, { group = true, actions = true } = {}) {
       <td class="hide-m small">${esc(t.payment_method || '—')}</td>
       <td class="hide-m"><span class="badge ${t.type === 'income' ? 'income' : t.type === 'expense' ? 'expense' : ''}">${TYPE_LABEL[t.type]}</span>${t.source !== 'manual' ? ` <span class="badge">${SOURCE_LABEL[t.source] || t.source}</span>` : ''}</td>
       <td class="amt ${cls}">${sign}${money(Number(t.amount))}</td>
-      ${actions ? `<td class="r hide-m no-print" style="white-space:nowrap"><button class="btn ghost sm" data-edit="${t.id}" aria-label="Edit">${icon('edit')}</button><button class="btn ghost sm" data-del="${t.id}" aria-label="Delete">${icon('trash')}</button></td>` : '<td class="hide-m"></td>'}
+      ${actions ? `<td class="r hide-m no-print no-ro" style="white-space:nowrap"><button class="btn ghost sm" data-edit="${t.id}" aria-label="Edit">${icon('edit')}</button><button class="btn ghost sm" data-del="${t.id}" aria-label="Delete">${icon('trash')}</button></td>` : '<td class="hide-m"></td>'}
     </tr>`;
   }
   return `<div class="table-wrap"><table class="t stack"><thead><tr><th>Date · time</th><th>Description</th><th>Category</th><th>Payment</th><th>Type</th><th class="r">Amount</th><th></th></tr></thead><tbody>${html}</tbody></table></div>`;
@@ -65,9 +65,9 @@ function txRows(rows, { group = true, actions = true } = {}) {
 function bindTxTable(scope) {
   scope.addEventListener('click', (e) => {
     const ed = e.target.closest('[data-edit]'), dl = e.target.closest('[data-del]');
-    if (ed) { const t = state.txs.find((x) => x.id === ed.dataset.edit); if (t) txForm(t); return; }
-    if (dl) { const t = state.txs.find((x) => x.id === dl.dataset.del); if (t) removeTx(t); return; }
-    const tr = e.target.closest('tr[data-id]'); if (tr && window.matchMedia('(max-width:720px)').matches) { const t = state.txs.find((x) => x.id === tr.dataset.id); if (t) txForm(t); }
+    if (ed) { const t = V().txs.find((x) => x.id === ed.dataset.edit); if (t) txForm(t); return; }
+    if (dl) { const t = V().txs.find((x) => x.id === dl.dataset.del); if (t) removeTx(t); return; }
+    const tr = e.target.closest('tr[data-id]'); if (tr && !readOnly() && window.matchMedia('(max-width:720px)').matches) { const t = V().txs.find((x) => x.id === tr.dataset.id); if (t) txForm(t); }
   });
 }
 
@@ -117,16 +117,16 @@ function quickAdd(container) {
 // ================= OVERVIEW =================
 function overview(page, u) {
   const M = monthCtx(u.month);
-  const s = F.summarize(state.txs, state.catMap, M.from, M.to), ps = F.summarize(state.txs, state.catMap, M.prev.from, M.prev.to);
-  const b = F.balances(state.profile, state.txs, state.invTxs, M.isCurrent ? null : M.asOf), pb = F.balances(state.profile, state.txs, state.invTxs, M.prevAsOf);
-  const pf = M.isCurrent ? F.portfolio(state.invs, state.invTxs, state.prices) : F.portfolio(state.invs, state.invTxs, state.prices, M.asOf);
-  const ppf = F.portfolio(state.invs, state.invTxs, state.prices, M.prevAsOf);
+  const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
+  const b = F.balances(V().opening, V().txs, V().invTxs, M.isCurrent ? null : M.asOf), pb = F.balances(V().opening, V().txs, V().invTxs, M.prevAsOf);
+  const pf = M.isCurrent ? F.portfolio(V().invs, V().invTxs, V().prices) : F.portfolio(V().invs, V().invTxs, V().prices, M.asOf);
+  const ppf = F.portfolio(V().invs, V().invTxs, V().prices, M.prevAsOf);
   const prevHasVal = ppf.count && ppf.missingPrices < ppf.count;
-  const alerts = F.budgetProgress(state.budgets, state.catMap, state.txs, state.invTxs, M.ym).filter((x) => x.status === 'over' || x.status === 'warning');
-  const recent = state.txs.slice(0, 8);
-  const hasAny = state.txs.length || state.invs.length;
-  page.innerHTML = `${head(`${M.label}`, M.isCurrent ? `Your money at a glance — ${dateLong(today())}` : `Figures for ${M.label}; balances as of ${date(M.to)}`)}
-    <div id="qaBox"></div>
+  const alerts = budgetRows(M.ym).filter((x) => x.status === 'over' || x.status === 'warning');
+  const recent = V().txs.slice(0, 8);
+  const hasAny = V().txs.length || V().invs.length;
+  page.innerHTML = `${head(`${esc(wsLabel())} · ${M.label}`, M.isCurrent ? `Your money at a glance — ${dateLong(today())}` : `Figures for ${M.label}; balances as of ${date(M.to)}`)}
+    <div id="qaBox" class="no-ro"></div>
     <div class="kpis">
       ${kpi({ label: 'Income this month', value: money(s.income), d: F.pctChange(s.income, ps.income), ic: 'income' })}
       ${kpi({ label: 'Expenses this month', value: money(s.expenses), d: F.pctChange(s.expenses, ps.expenses), invert: true, ic: 'expenses' })}
@@ -146,14 +146,20 @@ function overview(page, u) {
       <div class="card"><div class="card-head"><div><h2>Daily cash flow</h2><p>Running net (income − expenses) through ${esc(M.label)}</p></div></div><div class="chart"><canvas id="cflow"></canvas></div></div>
       <div class="card"><div class="card-head"><h2>Budget alerts</h2><a class="btn sm" href="#budgets">Budgets</a></div>
         ${alerts.length ? alerts.map((a) => `<div class="bar-row"><span>${esc(budgetLabel(a))} <span class="badge ${a.status === 'over' ? 'expense' : 'warn'}">${a.status === 'over' ? 'Over budget' : 'Close to limit'}</span></span><span class="amt">${money(a.actual)} / ${money(a.target)}</span><div class="track"><i class="${a.status}" style="width:${Math.min(100, a.pct).toFixed(1)}%"></i></div></div>`).join('')
-          : `<p class="mute" style="margin:0">${state.budgets.length ? 'All budgets are on track.' : 'No budgets set yet.'}</p>`}
+          : `<p class="mute" style="margin:0">${V().budgets.length || state.ws === 'all' ? 'All budgets are on track.' : 'No budgets set yet.'}</p>`}
         <div class="mini" style="margin-top:14px"><div><span>Savings rate</span><b>${s.savingsRate == null ? '—' : plainPct(s.savingsRate)}</b></div><div><span>Avg. daily spend</span><b>${money(s.avgDailyExpense)}</b></div></div>
       </div>
     </div>
+    ${state.ws === 'all' && ownWs().length > 1 ? `<div class="card"><div class="card-head"><div><h2>Profiles in ${esc(M.label)}</h2><p>Click a profile to open it</p></div><a class="btn sm" href="#settings">Manage profiles</a></div>
+      <div class="table-wrap"><table class="t"><thead><tr><th>Profile</th><th class="r">Income</th><th class="r">Expenses</th><th class="r">Net profit</th><th class="r">Available balance</th></tr></thead><tbody>
+      ${ownWs().map((w) => { const d = V(w.id); const x = F.summarize(d.txs, state.catMap, M.from, M.to); const bb = F.balances(d.opening, d.txs, d.invTxs, M.isCurrent ? null : M.asOf);
+        return `<tr data-ws="${w.id}" style="cursor:pointer"><td><span class="dot" style="background:${w.color || C.brand()}"></span><b>${esc(w.name)}</b> <span class="badge">${w.kind === 'personal' ? 'Personal' : 'Business'}</span></td><td class="amt pos">${money(x.income)}</td><td class="amt neg">${money(x.expenses)}</td><td class="amt ${plCls(x.net)}">${signedMoney(x.net)}</td><td class="amt">${money(bb.available)}</td></tr>`; }).join('')}
+      </tbody></table></div></div>` : ''}
     <div class="card"><div class="card-head"><h2>Recent transactions</h2><a class="btn sm" href="#transactions">See all</a></div>
       ${recent.length ? txRows(recent, { group: false }) : empty('No transactions yet', 'Add one with the box at the top.')}</div>`;
   quickAdd(page.querySelector('#qaBox')); bindTxTable(page);
-  const ser = F.monthlySeries(state.txs, M.y, M.m, 12);
+  page.querySelectorAll('[data-ws]').forEach((tr) => tr.onclick = () => appUi.switchWs(tr.dataset.ws));
+  const ser = F.monthlySeries(V().txs, M.y, M.m, 12);
   chart('c12', { type: 'bar', data: { labels: ser.map((x) => monthShort(x.month)), datasets: [
     { label: 'Income', data: ser.map((x) => x.income), backgroundColor: C.pos(), borderRadius: 6, maxBarThickness: 22 },
     { label: 'Expenses', data: ser.map((x) => x.expense), backgroundColor: C.neg(), borderRadius: 6, maxBarThickness: 22 }] } });
@@ -163,22 +169,29 @@ function overview(page, u) {
     { label: 'Running net', data: days.map((d) => { const v = byDay.get(d); if (v) run += F.toCents(v.income) - F.toCents(v.expense); return run / 100; }), borderColor: C.brand(), backgroundColor: 'transparent', tension: .3, pointRadius: 0, borderWidth: 2.5, fill: false },
     { label: 'Spent that day', type: 'bar', data: days.map((d) => (byDay.get(d) || {}).expense || 0), backgroundColor: C.neg() + '55', borderRadius: 4, maxBarThickness: 10 }] } });
 }
-function budgetLabel(r) { return { category: r.label, spending_limit: 'Monthly spending limit', income_target: 'Income target', savings_target: 'Savings target', investment_target: 'Investment contributions' }[r.kind]; }
+function budgetRows(ym) {
+  if (state.ws !== 'all') { const d = V(); return F.budgetProgress(d.budgets, state.catMap, d.txs, d.invTxs, ym); }
+  return ownWs().flatMap((w) => { const d = V(w.id); return F.budgetProgress(d.budgets, state.catMap, d.txs, d.invTxs, ym).map((r) => ({ ...r, ws: w.name })); });
+}
+function budgetLabel(r) { return (r.ws ? r.ws + ' · ' : '') + { category: r.label, spending_limit: 'Monthly spending limit', income_target: 'Income target', savings_target: 'Savings target', investment_target: 'Investment contributions' }[r.kind]; }
+const wsLabel = () => state.ws === 'all' ? 'All profiles' : wsName(state.ws) + (isShared(state.ws) ? ' (shared with you · view only)' : '');
+const wsSelect = (sel) => `<label class="field">Profile<select name="workspace_id">${ownWs().map((w) => `<option value="${w.id}" ${w.id === (sel || writeWs()) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>`;
+export { wsSelect };
 
 // ================= TRANSACTIONS =================
 const txFilter = { from: null, to: null, type: '', cat: '', pay: '', q: '', limit: 200 };
 function transactions(page) {
   if (!txFilter.from) { const M = monthCtx(today().slice(0, 7)); txFilter.from = M.from; txFilter.to = M.to; }
   const f = txFilter;
-  let rows = state.txs.filter((t) => { const k = F.dayKey(t.occurred_at); return (!f.from || k >= f.from) && (!f.to || k <= f.to); });
+  let rows = V().txs.filter((t) => { const k = F.dayKey(t.occurred_at); return (!f.from || k >= f.from) && (!f.to || k <= f.to); });
   if (f.type) rows = rows.filter((t) => t.type === f.type);
   if (f.cat) rows = rows.filter((t) => t.category_id === f.cat);
   if (f.pay) rows = rows.filter((t) => (t.payment_method || '') === f.pay);
   if (f.q) { const q = f.q.toLowerCase(); rows = rows.filter((t) => `${t.description} ${t.notes || ''} ${catName(t.category_id)} ${t.income_source_name || ''}`.toLowerCase().includes(q)); }
   const inc = rows.reduce((a, t) => a + (t.type === 'income' ? F.toCents(t.amount) : 0), 0), exp = rows.reduce((a, t) => a + (t.type === 'expense' ? F.toCents(t.amount) : 0), 0);
-  const pays = [...new Set(state.txs.map((t) => t.payment_method).filter(Boolean))].sort();
-  page.innerHTML = `${head('Daily Financial Activity', 'Every income, expense and savings movement')}
-    <div id="qaBox"></div>
+  const pays = [...new Set(V().txs.map((t) => t.payment_method).filter(Boolean))].sort();
+  page.innerHTML = `${head('Daily Financial Activity', `${esc(wsLabel())} — every income, expense and savings movement`)}
+    <div id="qaBox" class="no-ro"></div>
     <div class="card no-print"><div class="row" style="align-items:flex-end">
       <label class="field">From<input type="date" id="fFrom" value="${f.from || ''}"></label>
       <label class="field">To<input type="date" id="fTo" value="${f.to || ''}"></label>
@@ -189,7 +202,7 @@ function transactions(page) {
       <div class="seg" id="fQuick"><button data-q="today">Today</button><button data-q="week">This week</button><button data-q="month">This month</button><button data-q="year">This year</button><button data-q="all">All</button></div>
     </div></div>
     <div class="card"><div class="card-head"><div><h2>${rows.length} transaction${rows.length === 1 ? '' : 's'}</h2><p><span class="pos">In ${money(inc / 100)}</span> · <span class="neg">Out ${money(exp / 100)}</span> · Net <b class="${plCls(inc - exp)}">${signedMoney((inc - exp) / 100)}</b></p></div>
-      <div class="row no-print"><a class="btn sm" href="#settings" id="goImport">${icon('upload')}Import CSV</a><button class="btn sm" id="exp">${icon('download')}Export CSV</button><button class="btn sm primary" id="add">${icon('plus')}Add</button></div></div>
+      <div class="row no-print no-ro"><a class="btn sm" href="#settings" id="goImport">${icon('upload')}Import CSV</a><button class="btn sm" id="exp">${icon('download')}Export CSV</button><button class="btn sm primary" id="add">${icon('plus')}Add</button></div></div>
       ${rows.length ? txRows(rows.slice(0, f.limit)) : empty('No transactions match', 'Change the filters or add a transaction.')}
       ${rows.length > f.limit ? `<div style="text-align:center;margin-top:12px"><button class="btn" id="more">Show ${Math.min(200, rows.length - f.limit)} more</button></div>` : ''}
     </div>`;
@@ -218,13 +231,13 @@ function txCSV(rows) {
 let incomeView = '12m';
 function income(page, u) {
   const M = monthCtx(u.month);
-  const s = F.summarize(state.txs, state.catMap, M.from, M.to), ps = F.summarize(state.txs, state.catMap, M.prev.from, M.prev.to);
-  const series = incomeView === 'year' ? F.monthlySeries(state.txs, M.y, 12, 12) : F.monthlySeries(state.txs, M.y, M.m, 12);
-  const yearTotal = F.summarize(state.txs, state.catMap, `${M.y}-01-01`, `${M.y}-12-31`).income;
-  const weeks = F.byWeek(state.txs, M.from, M.to);
-  const last6 = F.monthlySeries(state.txs, M.y, M.m, 6).reverse();
+  const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
+  const series = incomeView === 'year' ? F.monthlySeries(V().txs, M.y, 12, 12) : F.monthlySeries(V().txs, M.y, M.m, 12);
+  const yearTotal = F.summarize(V().txs, state.catMap, `${M.y}-01-01`, `${M.y}-12-31`).income;
+  const weeks = F.byWeek(V().txs, M.from, M.to);
+  const last6 = F.monthlySeries(V().txs, M.y, M.m, 6).reverse();
   const sources = s.incomeBySource.length ? s.incomeBySource : s.incomeByCategory;
-  page.innerHTML = `${head('Monthly Earnings', `${esc(M.label)} · change the month at the top to see any month and year`)}
+  page.innerHTML = `${head('Monthly Earnings', `${esc(wsLabel())} · ${esc(M.label)} · change the month at the top to see any month and year`)}
     <div class="kpis">
       ${kpi({ label: `Income in ${M.label}`, value: money(s.income), d: F.pctChange(s.income, ps.income), ic: 'income', hero: true })}
       ${kpi({ label: 'Average daily income', value: money(s.avgDailyIncome), d: false, ic: 'calendar', sub: `Over ${s.daysCounted} day${s.daysCounted === 1 ? '' : 's'}` })}
@@ -258,15 +271,15 @@ function income(page, u) {
 // ================= EXPENSES =================
 function expenses(page, u) {
   const M = monthCtx(u.month); const d = today();
-  const s = F.summarize(state.txs, state.catMap, M.from, M.to), ps = F.summarize(state.txs, state.catMap, M.prev.from, M.prev.to);
-  const tday = F.summarize(state.txs, state.catMap, d, d), wk = F.weekRange(d), tw = F.summarize(state.txs, state.catMap, wk.from, wk.to);
-  const prog = F.budgetProgress(state.budgets, state.catMap, state.txs, state.invTxs, M.ym);
+  const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
+  const tday = F.summarize(V().txs, state.catMap, d, d), wk = F.weekRange(d), tw = F.summarize(V().txs, state.catMap, wk.from, wk.to);
+  const prog = budgetRows(M.ym);
   const limit = prog.find((x) => x.kind === 'spending_limit');
   const catBud = new Map(prog.filter((x) => x.kind === 'category').map((x) => [x.label, x]));
   const allCats = state.cats.filter((c) => c.kind === 'expense').map((c) => ({ name: c.name, amount: (s.expenseByCategory.find((x) => x.name === c.name) || {}).amount || 0 }));
   for (const x of s.expenseByCategory) if (!allCats.find((c) => c.name === x.name)) allCats.push(x);
   allCats.sort((a, b) => b.amount - a.amount);
-  page.innerHTML = `${head('Daily Spending Analysis', esc(M.label))}
+  page.innerHTML = `${head('Daily Spending Analysis', `${esc(wsLabel())} · ${esc(M.label)}`)}
     <div class="kpis">
       ${kpi({ label: "Today's spending", value: money(tday.expenses), d: false, ic: 'calendar', sub: dateLong(d) })}
       ${kpi({ label: "This week's spending", value: money(tw.expenses), d: false, ic: 'calendar', sub: `${dateShort(wk.from)} – ${dateShort(wk.to)}` })}
@@ -298,9 +311,9 @@ function expenses(page, u) {
 
 // ================= INVESTMENTS =================
 function investments(page) {
-  const p = F.portfolio(state.invs, state.invTxs, state.prices);
+  const p = F.portfolio(V().invs, V().invTxs, V().prices);
   const byType = new Map(); for (const r of p.rows) if (!r.missingPrice) byType.set(ASSET_LABEL[r.asset_type], (byType.get(ASSET_LABEL[r.asset_type]) || 0) + r.currentValue);
-  page.innerHTML = `${head('Investments', 'Stocks, ETFs, crypto, gold, real estate and more', `<button class="btn primary" id="addInv">${icon('plus')}Add investment</button>`)}
+  page.innerHTML = `${head('Investments', `${esc(wsLabel())} — stocks, ETFs, crypto, gold, real estate and more`, `<button class="btn primary no-ro" id="addInv">${icon('plus')}Add investment</button>`)}
     <div class="kpis">
       ${kpi({ label: 'Total invested', value: money(p.totalInvested), d: false, ic: 'wallet', sub: `Put in ${money(p.totalCashIn)} · taken out ${money(p.totalCashOut)}` })}
       ${kpi({ label: 'Current portfolio value', value: money(p.currentValue), d: false, ic: 'investments', hero: true, sub: p.missingPrices ? `${p.missingPrices} investment${p.missingPrices > 1 ? 's' : ''} without a current price — not counted` : 'Sum of current values' })}
@@ -314,7 +327,7 @@ function investments(page) {
           ${p.rows.map((r) => `<tr data-inv="${r.id}" style="cursor:pointer"><td><div class="desc">${esc(r.name)}<small>${ASSET_LABEL[r.asset_type]}${r.symbol ? ' · ' + esc(r.symbol) : ''} · ${r.missingPrice ? '<span class="tag-manual">No price yet</span>' : `${r.priceSource === 'api' ? 'Market data' : 'Manually updated'} ${r.priceUpdatedAt ? date(r.priceUpdatedAt) : ''}`}</small></div></td>
             <td class="r num hide-m">${r.quantity == null ? '—' : num(r.quantity, 8)}</td><td class="amt hide-m">${money(r.investedCapital)}</td><td class="r num hide-m">${r.currentPrice == null ? '—' : money(r.currentPrice)}</td>
             <td class="amt">${r.currentValue == null ? '—' : money(r.currentValue)}</td><td class="amt ${plCls(r.profitLoss)}">${r.profitLoss == null ? '—' : signedMoney(r.profitLoss)}</td><td class="r num ${plCls(r.returnPct)} hide-m">${pct(r.returnPct)}</td></tr>`).join('')}
-          </tbody></table></div>` : empty('No investments yet', 'Add your first stock, ETF, crypto, gold or property.', `<button class="btn primary" id="addInv2">${icon('plus')}Add investment</button>`)}</div>
+          </tbody></table></div>` : empty('No investments yet', 'Add your first stock, ETF, crypto, gold or property.', `<button class="btn primary no-ro" id="addInv2">${icon('plus')}Add investment</button>`)}</div>
       <div class="card"><div class="card-head"><h2>Allocation by asset type</h2></div>${byType.size ? '<div class="chart sm"><canvas id="cAlloc"></canvas></div>' : empty('No values yet', 'Allocation appears once current prices are entered.')}</div>
     </div>`;
   const add = () => invForm(); page.querySelector('#addInv').onclick = add; const a2 = page.querySelector('#addInv2'); if (a2) a2.onclick = add;
@@ -323,7 +336,7 @@ function investments(page) {
 }
 function invForm() {
   modal({ title: 'Add investment', body: `<form id="invf" class="grid2">
-      <label class="field" style="grid-column:1/-1">Name<input type="text" name="name" maxlength="100" required placeholder="e.g. Vanguard FTSE All-World"></label>
+      ${wsSelect()}<label class="field">Name<input type="text" name="name" maxlength="100" required placeholder="e.g. Vanguard FTSE All-World"></label>
       <label class="field">Type<select name="asset_type">${Object.entries(ASSET_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
       <label class="field">Symbol (optional)<input type="text" name="symbol" maxlength="20" placeholder="VWCE, BTC…"></label>
       <label class="field" style="grid-column:1/-1">How do you track it?<select name="tracking"><option value="units">Units × price (stocks, ETFs, crypto, gold)</option><option value="value">Total value only (real estate, funds, other)</option></select></label>
@@ -351,7 +364,7 @@ function opForm(inv, kind = 'buy', first = false) {
         if (v.amount === '' || isNaN(+v.amount)) throw new Error('Enter the amount.');
         await addInvestmentTx({ investment_id: inv.id, kind: v.kind, occurred_at: new Date(v.day + 'T12:00'), quantity: v.quantity, price: v.price ?? null, amount: v.amount, fees: v.fees || 0, affects_balance: !!f.affects.checked, notes: v.notes });
         if (first && units && v.price && inv.current_price == null) await setInvestmentPrice(inv, { price: v.price });
-        close(); toast('Saved'); if (first && !units) priceForm(state.invs.find((x) => x.id === inv.id) || inv); }).catch(() => {}); } });
+        close(); toast('Saved'); if (first && !units) priceForm(V().invs.find((x) => x.id === inv.id) || inv); }).catch(() => {}); } });
 }
 function priceForm(inv) {
   const units = inv.tracking === 'units';
@@ -361,10 +374,10 @@ function priceForm(inv) {
     onMount: (ov, close) => { ov.querySelector('#sv').onclick = (e) => busy(e.currentTarget, async () => { const v = ov.querySelector('[name=v]').value; if (v === '') throw new Error('Enter a value.'); await setInvestmentPrice(inv, units ? { price: v } : { value: v }); close(); toast('Updated'); }).catch(() => {}); } });
 }
 function invDetail(id) {
-  const inv = state.invs.find((x) => x.id === id); if (!inv) return;
-  const r = F.investmentStats(inv, state.invTxs);
-  const hist = state.invTxs.filter((t) => t.investment_id === id).slice().reverse();
-  const prices = state.prices.filter((p) => p.investment_id === id).slice().reverse().slice(0, 12);
+  const inv = V().invs.find((x) => x.id === id); if (!inv) return;
+  const r = F.investmentStats(inv, V().invTxs);
+  const hist = V().invTxs.filter((t) => t.investment_id === id).slice().reverse();
+  const prices = V().prices.filter((p) => p.investment_id === id).slice().reverse().slice(0, 12);
   modal({ title: inv.name, wide: true, body: `
     <div class="mini">
       ${inv.tracking === 'units' ? `<div><span>Quantity</span><b>${num(r.quantity, 8)}</b></div><div><span>Avg. buy price</span><b>${money(r.avgBuyPrice)}</b></div><div><span>Current price</span><b>${r.currentPrice == null ? '—' : money(r.currentPrice)}</b><small>${r.priceUpdatedAt ? 'Manually updated ' + date(r.priceUpdatedAt) : 'No price yet'}</small></div>` : `<div><span>Current value</span><b>${r.currentValue == null ? '—' : money(r.currentValue)}</b><small>${r.priceUpdatedAt ? 'Manually updated ' + date(r.priceUpdatedAt) : 'No value yet'}</small></div>`}
@@ -372,12 +385,12 @@ function invDetail(id) {
       <div><span>Current value</span><b>${r.currentValue == null ? '—' : money(r.currentValue)}</b></div>
       <div><span>Profit / loss</span><b class="${plCls(r.profitLoss)}">${r.profitLoss == null ? '—' : signedMoney(r.profitLoss)}</b><small>${pct(r.returnPct)}</small></div>
     </div>
-    <div class="row"><button class="btn primary sm" id="op">${icon('plus')}Add buy / sell / deposit / withdrawal</button><button class="btn sm" id="pr">${icon('edit')}Update ${inv.tracking === 'units' ? 'price' : 'value'}</button></div>
+    <div class="row no-ro"><button class="btn primary sm" id="op">${icon('plus')}Add buy / sell / deposit / withdrawal</button><button class="btn sm" id="pr">${icon('edit')}Update ${inv.tracking === 'units' ? 'price' : 'value'}</button></div>
     <h3>Investment history</h3>
     ${hist.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>Date</th><th>Operation</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th><th class="r">Fees</th><th></th></tr></thead><tbody>
       ${hist.map((t) => `<tr><td>${date(t.occurred_at)}</td><td>${{ buy: 'Buy', sell: 'Sell', deposit: 'Deposit', withdrawal: 'Withdrawal' }[t.kind]}${t.affects_balance ? '' : ' <span class="badge">not from balance</span>'}</td><td class="r num">${t.quantity == null ? '—' : num(+t.quantity, 8)}</td><td class="r num">${t.price == null ? '—' : money(+t.price)}</td><td class="amt">${money(+t.amount)}</td><td class="r num">${money(+t.fees)}</td><td class="r"><button class="btn ghost sm" data-dop="${t.id}" aria-label="Delete">${icon('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mute">No operations yet.</p>'}
     ${prices.length ? `<h3>Price history</h3><div class="stat-list">${prices.map((p) => `<div class="stat"><span>${date(p.recorded_at)} · ${p.source === 'api' ? 'Market data' : 'Manual'}</span><b>${p.price != null ? money(+p.price) + ' / unit' : money(+p.value)}</b></div>`).join('')}</div>` : ''}`,
-    foot: `<button class="btn danger left" id="delInv">${icon('trash')}Delete investment</button><button class="btn" data-close>Close</button>`,
+    foot: `<button class="btn danger left no-ro" id="delInv">${icon('trash')}Delete investment</button><button class="btn" data-close>Close</button>`,
     onMount: (ov, close) => {
       ov.querySelector('#op').onclick = () => { close(); opForm(inv, inv.tracking === 'units' ? 'buy' : 'deposit'); };
       ov.querySelector('#pr').onclick = () => { close(); priceForm(inv); };
@@ -390,11 +403,12 @@ function invDetail(id) {
 let budgetScope = 'default';
 function budgets(page, u) {
   const M = monthCtx(u.month);
-  const prog = F.budgetProgress(state.budgets, state.catMap, state.txs, state.invTxs, M.ym);
-  const find = (kind, cat = null) => { const month = budgetScope === 'month' ? `${M.ym}-01` : null; return state.budgets.find((b) => b.kind === kind && (b.category_id || null) === cat && (b.month ? String(b.month).slice(0, 10) : null) === month); };
+  const prog = budgetRows(M.ym);
+  const find = (kind, cat = null) => { const month = budgetScope === 'month' ? `${M.ym}-01` : null; return V().budgets.find((b) => b.kind === kind && (b.category_id || null) === cat && (b.month ? String(b.month).slice(0, 10) : null) === month); };
   const val = (kind, cat) => { const b = find(kind, cat); return b ? Number(b.amount) : ''; };
   const targets = [['income_target', 'Monthly income target'], ['spending_limit', 'Monthly spending limit'], ['savings_target', 'Savings target'], ['investment_target', 'Investment contribution target']];
-  page.innerHTML = `${head('Budgets', `${esc(M.label)} — progress and warnings`)}
+  const canEdit = state.ws !== 'all' && !readOnly();
+  page.innerHTML = `${head('Budgets', `${esc(wsLabel())} · ${esc(M.label)} — progress and warnings`)}
     <div class="split even">
       <div class="card"><div class="card-head"><div><h2>Progress in ${esc(M.label)}</h2><p>Warnings at 80% of a limit</p></div></div>
         ${prog.length ? prog.sort((a, b) => (b.pct || 0) - (a.pct || 0)).map((r) => `<div class="bar-row"><span>${esc(budgetLabel(r))} ${r.status === 'over' ? '<span class="badge expense">Over budget</span>' : r.status === 'warning' ? '<span class="badge warn">Close to limit</span>' : r.status === 'reached' ? '<span class="badge ok">Reached</span>' : ''}${r.isMonthSpecific ? ' <span class="badge">This month only</span>' : ''}</span>
@@ -402,18 +416,19 @@ function budgets(page, u) {
           <span class="small mute" style="grid-column:1/-1">${r.kind === 'category' || r.kind === 'spending_limit' ? (r.remaining >= 0 ? `${money(r.remaining)} left` : `${money(-r.remaining)} over`) : (r.remaining > 0 ? `${money(r.remaining)} to go` : 'Target reached')}</span></div>`).join('')
           : empty('No budgets yet', 'Set targets and limits on the right.')}
       </div>
-      <div class="card"><div class="card-head"><div><h2>Set budgets</h2><p>Leave empty or 0 to remove</p></div>
+      ${!canEdit ? `<div class="card">${empty(readOnly() ? 'View only' : 'Pick a profile to set its budgets', readOnly() ? 'This profile was shared with you read-only.' : 'Budgets belong to one profile. Choose Personal or a business in the profile switcher at the top.')}</div>` : `<div class="card"><div class="card-head"><div><h2>Set budgets for ${esc(wsName(state.ws))}</h2><p>Leave empty or 0 to remove</p></div>
         <div class="seg" id="scope"><button data-s="default" class="${budgetScope === 'default' ? 'on' : ''}">Every month</button><button data-s="month" class="${budgetScope === 'month' ? 'on' : ''}">Only ${esc(M.label)}</button></div></div>
         <form id="bf" class="grid2">
           ${targets.map(([k, l]) => `<label class="field">${l}<input type="number" min="0" step="1" inputmode="decimal" data-kind="${k}" value="${val(k, null)}"></label>`).join('')}
           <h3 style="grid-column:1/-1;margin-top:8px">Category budgets</h3>
           ${state.cats.filter((c) => c.kind === 'expense').map((c) => `<label class="field">${esc(c.name)}<input type="number" min="0" step="1" inputmode="decimal" data-kind="category" data-cat="${c.id}" value="${val('category', c.id)}"></label>`).join('')}
         </form>
-        <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn primary" id="saveB">Save budgets</button></div></div>
+        <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn primary" id="saveB">Save budgets</button></div></div>`}
     </div>
-    <div class="card"><div class="card-head"><div><h2>Financial goals</h2><p>Things you're saving towards</p></div><button class="btn sm" id="addG">${icon('plus')}Add goal</button></div>
-      ${state.goals.length ? state.goals.map((g) => { const p = Math.min(100, g.saved_amount / g.target_amount * 100); const left = g.target_date ? Math.max(0, Math.ceil((F.parseDay(g.target_date) - F.parseDay(today())) / (30.44 * 86400000))) : null; const need = left ? (g.target_amount - g.saved_amount) / left : null;
-        return `<div class="bar-row" data-g="${g.id}" style="cursor:pointer"><span><b>${esc(g.name)}</b> ${g.target_date ? `<span class="mute small">by ${date(g.target_date)}</span>` : ''}</span><span class="amt">${money(+g.saved_amount)} / ${money(+g.target_amount)}</span><div class="track"><i class="${p >= 100 ? 'reached' : ''}" style="width:${p.toFixed(1)}%"></i></div>${need > 0 ? `<span class="small mute" style="grid-column:1/-1">Save about ${money(need)} per month to reach it on time</span>` : ''}</div>`; }).join('') : empty('No goals yet', 'Add a goal like “Emergency fund €5.000”.')}</div>`;
+    <div class="card"><div class="card-head"><div><h2>Financial goals</h2><p>Things you're saving towards</p></div><button class="btn sm no-ro" id="addG">${icon('plus')}Add goal</button></div>
+      ${V().goals.length ? V().goals.map((g) => { const p = Math.min(100, g.saved_amount / g.target_amount * 100); const left = g.target_date ? Math.max(0, Math.ceil((F.parseDay(g.target_date) - F.parseDay(today())) / (30.44 * 86400000))) : null; const need = left ? (g.target_amount - g.saved_amount) / left : null;
+        return `<div class="bar-row" data-g="${g.id}" style="cursor:pointer"><span><b>${esc(g.name)}</b>${state.ws === 'all' ? ` <span class="badge">${esc(wsName(g.workspace_id))}</span>` : ''} ${g.target_date ? `<span class="mute small">by ${date(g.target_date)}</span>` : ''}</span><span class="amt">${money(+g.saved_amount)} / ${money(+g.target_amount)}</span><div class="track"><i class="${p >= 100 ? 'reached' : ''}" style="width:${p.toFixed(1)}%"></i></div>${need > 0 ? `<span class="small mute" style="grid-column:1/-1">Save about ${money(need)} per month to reach it on time</span>` : ''}</div>`; }).join('') : empty('No goals yet', 'Add a goal like “Emergency fund €5.000”.')}</div>`;
+  if (canEdit) {
   page.querySelector('#scope').onclick = (e) => { const b = e.target.closest('button'); if (b) { budgetScope = b.dataset.s; render(); } };
   page.querySelector('#saveB').onclick = (e) => busy(e.currentTarget, async () => {
     const month = budgetScope === 'month' ? `${M.ym}-01` : null;
@@ -425,11 +440,12 @@ function budgets(page, u) {
     }
     toast('Budgets saved');
   }).catch(() => {});
+  }
   page.querySelector('#addG').onclick = () => goalForm();
-  page.querySelectorAll('[data-g]').forEach((el) => el.onclick = () => goalForm(state.goals.find((g) => g.id === el.dataset.g)));
+  page.querySelectorAll('[data-g]').forEach((el) => el.onclick = () => !readOnly() && goalForm(V().goals.find((g) => g.id === el.dataset.g)));
 }
 function goalForm(g = null) {
-  modal({ title: g ? 'Edit goal' : 'New goal', body: `<form id="gf" class="grid2"><label class="field" style="grid-column:1/-1">Name<input type="text" name="name" maxlength="100" value="${esc(g?.name || '')}" required></label>
+  modal({ title: g ? 'Edit goal' : 'New goal', body: `<form id="gf" class="grid2">${wsSelect(g?.workspace_id)}<label class="field">Name<input type="text" name="name" maxlength="100" value="${esc(g?.name || '')}" required></label>
     <label class="field">Target (€)<input type="number" name="target_amount" min="1" step="0.01" value="${g?.target_amount ?? ''}" required></label><label class="field">Saved so far (€)<input type="number" name="saved_amount" min="0" step="0.01" value="${g?.saved_amount ?? 0}"></label>
     <label class="field">Target date (optional)<input type="date" name="target_date" value="${g?.target_date || ''}"></label></form>`,
     foot: `${g ? `<button class="btn danger left" id="dg">${icon('trash')}Delete</button>` : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="sg">Save</button>`,
@@ -484,13 +500,13 @@ function reportRange() {
   const M = monthCtx(a.slice(0, 7)); return { from: M.from, to: M.to, label: M.label };
 }
 function reports(page) {
-  const R = reportRange(); const s = F.summarize(state.txs, state.catMap, R.from, R.to);
-  const b0 = F.balances(state.profile, state.txs, state.invTxs, F.addDays(R.from, -1)), b1 = F.balances(state.profile, state.txs, state.invTxs, R.to);
-  const p0 = F.portfolio(state.invs, state.invTxs, state.prices, F.addDays(R.from, -1)), p1 = F.portfolio(state.invs, state.invTxs, state.prices, R.to >= today() ? null : R.to);
-  const rows = state.txs.filter((t) => F.inRange(t, R.from, R.to));
+  const R = reportRange(); const s = F.summarize(V().txs, state.catMap, R.from, R.to);
+  const b0 = F.balances(V().opening, V().txs, V().invTxs, F.addDays(R.from, -1)), b1 = F.balances(V().opening, V().txs, V().invTxs, R.to);
+  const p0 = F.portfolio(V().invs, V().invTxs, V().prices, F.addDays(R.from, -1)), p1 = F.portfolio(V().invs, V().invTxs, V().prices, R.to >= today() ? null : R.to);
+  const rows = V().txs.filter((t) => F.inRange(t, R.from, R.to));
   const annual = rep.kind === 'annual';
-  const series = annual ? F.monthlySeries(state.txs, +R.from.slice(0, 4), 12, 12) : null;
-  page.innerHTML = `${head('Financial Reports', esc(R.label), `<button class="btn sm" id="csvR">${icon('download')}Export CSV</button><button class="btn sm dark" id="pdfR">${icon('print')}Export PDF</button>`)}
+  const series = annual ? F.monthlySeries(V().txs, +R.from.slice(0, 4), 12, 12) : null;
+  page.innerHTML = `${head('Financial Reports', `${esc(wsLabel())} · ${esc(R.label)}`, `<button class="btn sm" id="csvR">${icon('download')}Export CSV</button><button class="btn sm dark" id="pdfR">${icon('print')}Export PDF</button>`)}
     <div class="card no-print"><div class="row" style="align-items:flex-end">
       <div class="seg" id="rk">${[['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['annual', 'Annual']].map(([k, l]) => `<button data-k="${k}" class="${rep.kind === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <label class="field">${rep.kind === 'annual' ? 'Any day in the year' : rep.kind === 'monthly' ? 'Any day in the month' : rep.kind === 'weekly' ? 'Any day in the week' : 'Day'}<input type="date" id="ra" value="${rep.anchor || today()}"></label></div></div>
@@ -523,8 +539,8 @@ function reports(page) {
     else { const days = F.eachDay(R.from, R.to); const bd = new Map(s.byDay.map((x) => [x.date, x]));
       chart('rIE', { type: 'bar', data: { labels: days.map((d) => rep.kind === 'daily' ? date(d) : dateShort(d)), datasets: [{ label: 'Income', data: days.map((d) => (bd.get(d) || {}).income || 0), backgroundColor: C.pos(), borderRadius: 5, maxBarThickness: 26 }, { label: 'Expenses', data: days.map((d) => (bd.get(d) || {}).expense || 0), backgroundColor: C.neg(), borderRadius: 5, maxBarThickness: 26 }] } }); }
   }
-  const pts = annual ? F.monthlySeries(state.txs, +R.from.slice(0, 4), 12, 12).map((x) => F.monthRange(+x.month.slice(0, 4), +x.month.slice(5)).to) : F.eachDay(R.from, R.to);
-  chart('rSav', { type: 'line', data: { labels: pts.map((d) => annual ? monthShort(d) : dateShort(d)), datasets: [{ label: 'Savings', data: pts.map((d) => F.balances(state.profile, state.txs, state.invTxs, d).savings), borderColor: C.brand(), backgroundColor: C.brand() + '22', fill: true, tension: .3, pointRadius: pts.length > 40 ? 0 : 3 }] }, options: { plugins: { legend: { display: false } } } });
+  const pts = annual ? F.monthlySeries(V().txs, +R.from.slice(0, 4), 12, 12).map((x) => F.monthRange(+x.month.slice(0, 4), +x.month.slice(5)).to) : F.eachDay(R.from, R.to);
+  chart('rSav', { type: 'line', data: { labels: pts.map((d) => annual ? monthShort(d) : dateShort(d)), datasets: [{ label: 'Savings', data: pts.map((d) => F.balances(V().opening, V().txs, V().invTxs, d).savings), borderColor: C.brand(), backgroundColor: C.brand() + '22', fill: true, tension: .3, pointRadius: pts.length > 40 ? 0 : 3 }] }, options: { plugins: { legend: { display: false } } } });
 }
 
 // ================= SETTINGS & DATA COLLECTOR =================
@@ -532,52 +548,96 @@ function settings(page) {
   const P = state.profile; const exp = state.cats.filter((c) => c.kind === 'expense'), inc = state.cats.filter((c) => c.kind === 'income');
   const legacy = legacyEntries();
   const srcStatus = [['manual', 'Manual entry', 'Add button and transaction form'], ['ai', 'AI assistant', 'Sentences you confirm in the assistant'], ['csv', 'CSV import', 'Any spreadsheet export'], ['bank_statement', 'Bank statement import', 'CSV statements downloaded from your bank'], ['recurring', 'Recurring transactions', 'Rent, salary, subscriptions'], ['bank_api', 'Direct bank connection', 'Not connected — needs an authorised open-banking provider']];
-  page.innerHTML = `${head('Settings', 'Profile, data sources, categories and account')}
+  const mine = ownWs(), shared = state.workspaces.filter((w) => isShared(w.id));
+  page.innerHTML = `${head('Settings', 'Profiles, sharing, data sources, categories and account')}
+    <div class="card"><div class="card-head"><div><h2>Profiles</h2><p>Keep your personal money and each business separate. You are the admin of these profiles.</p></div><button class="btn primary sm" id="addWs">${icon('plus')}Add profile</button></div>
+      <div class="table-wrap"><table class="t"><thead><tr><th>Profile</th><th class="r">Opening balance</th><th class="r">Opening savings</th><th>Shared with</th><th></th></tr></thead><tbody>
+      ${mine.map((w) => { const m = state.members.filter((x) => x.workspace_id === w.id);
+        return `<tr><td><span class="dot" style="background:${w.color || C.brand()}"></span><b>${esc(w.name)}</b> <span class="badge">${w.kind === 'personal' ? 'Personal' : 'Business'}</span></td>
+        <td class="amt">${money(+w.opening_balance)}</td><td class="amt">${money(+w.opening_savings)}</td>
+        <td class="small">${m.length ? m.map((x) => esc(x.email)).join(', ') : '<span class="mute">Only you</span>'}</td>
+        <td class="r" style="white-space:nowrap"><button class="btn sm" data-wsedit="${w.id}">${icon('edit')}Rename / edit</button><button class="btn sm" data-wsshare="${w.id}">Share</button></td></tr>`; }).join('')}
+      </tbody></table></div>
+      <p class="note" style="margin:10px 0 0">Opening balance = cash this profile had before you started tracking. Partners you share with get <b>view-only</b> access to that profile only — never to your other profiles.</p></div>
+    ${shared.length ? `<div class="card"><div class="card-head"><div><h2>Shared with you</h2><p>View-only profiles another admin gave you access to</p></div></div><div class="stat-list">${shared.map((w) => `<div class="stat"><span><b>${esc(w.name)}</b> <span class="badge">View only</span></span><button class="btn sm" data-open="${w.id}">Open</button></div>`).join('')}</div></div>` : ''}
     <div class="card"><div class="card-head"><div><h2>Financial Data Collector</h2><p>Every way your financial data reaches this dashboard</p></div><div class="row"><button class="btn primary sm" id="imp">${icon('upload')}Import CSV / bank statement</button><button class="btn sm" id="addRec">${icon('repeat')}Add recurring</button></div></div>
       <div class="table-wrap"><table class="t"><thead><tr><th>Source</th><th>Records</th><th>Status</th></tr></thead><tbody>
-      ${srcStatus.map(([k, l, d]) => { const n = state.txs.filter((t) => t.source === k || (k === 'csv' && t.source === 'legacy_import')).length; const ds = state.dataSources.find((x) => x.kind === k);
+      ${srcStatus.map(([k, l, d]) => { const n = V().txs.filter((t) => t.source === k || (k === 'csv' && t.source === 'legacy_import')).length; const ds = state.dataSources.find((x) => x.kind === k);
         return `<tr><td><div class="desc">${l}<small>${d}</small></div></td><td class="num">${k === 'bank_api' ? '—' : n}</td><td>${k === 'bank_api' ? '<span class="badge">Not connected</span>' : `<span class="badge ok">Active</span>${ds && ds.last_sync_at ? ` <span class="note">last ${date(ds.last_sync_at)}</span>` : ''}`}</td></tr>`; }).join('')}</tbody></table></div>
-      ${state.imports.length ? `<h3 style="margin-top:16px">Import history</h3><div class="stat-list">${state.imports.slice(0, 10).map((b) => `<div class="stat"><span>${esc(b.file_name || 'Import')} · ${date(b.created_at)} · ${b.row_count} rows</span><button class="btn sm ghost" data-undo="${b.id}">Undo import</button></div>`).join('')}</div>` : ''}
+      ${V().imports.length ? `<h3 style="margin-top:16px">Import history</h3><div class="stat-list">${V().imports.slice(0, 10).map((b) => `<div class="stat"><span>${esc(b.file_name || 'Import')} · ${date(b.created_at)} · ${b.row_count} rows</span><button class="btn sm ghost" data-undo="${b.id}">Undo import</button></div>`).join('')}</div>` : ''}
       ${legacy.length ? `<div class="card" style="margin-top:14px;background:var(--brand-soft);border-color:transparent;box-shadow:none"><b>${legacy.length} entries found from the previous version of My Money Agent in this browser.</b><div class="row" style="margin-top:8px"><button class="btn primary sm" id="legacy">Import them</button></div></div>` : ''}
       <details class="help" style="margin-top:14px"><summary>Connecting a bank directly</summary><p class="small mute">Direct bank feeds need a licensed open-banking provider (for example GoCardless Bank Account Data, Tink or Salt Edge) and your explicit authorisation at your bank. The database already has a data-sources table ready for it; until one is connected and authorised, this app never claims to see your bank accounts. Meanwhile, download a CSV statement from your bank and import it above.</p></details>
     </div>
     <div class="card"><div class="card-head"><h2>Recurring transactions</h2></div>
-      ${state.recurring.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>Description</th><th>Frequency</th><th>Next</th><th class="r">Amount</th><th></th></tr></thead><tbody>${state.recurring.map((r) => `<tr><td><div class="desc">${esc(r.description)}<small>${TYPE_LABEL[r.type]} · ${esc(catName(r.category_id) || '—')}${r.active ? '' : ' · ended'}</small></div></td><td>${{ daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' }[r.frequency]}</td><td>${date(r.next_date)}</td><td class="amt ${r.type === 'income' ? 'pos' : 'neg'}">${money(+r.amount)}</td><td class="r"><button class="btn ghost sm" data-rec="${r.id}">${icon('edit')}</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mute" style="margin:0">None yet. Add rent, salary or subscriptions and they are recorded automatically on their dates.</p>'}</div>
+      ${V().recurring.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>Description</th><th>Frequency</th><th>Next</th><th class="r">Amount</th><th></th></tr></thead><tbody>${V().recurring.map((r) => `<tr><td><div class="desc">${esc(r.description)}<small>${TYPE_LABEL[r.type]} · ${esc(catName(r.category_id) || '—')}${r.active ? '' : ' · ended'}</small></div></td><td>${{ daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' }[r.frequency]}</td><td>${date(r.next_date)}</td><td class="amt ${r.type === 'income' ? 'pos' : 'neg'}">${money(+r.amount)}</td><td class="r"><button class="btn ghost sm" data-rec="${r.id}">${icon('edit')}</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mute" style="margin:0">None yet. Add rent, salary or subscriptions and they are recorded automatically on their dates.</p>'}</div>
     <div class="split even">
-      <div class="card"><div class="card-head"><h2>Profile</h2></div><form id="pf" class="grid2">
+      <div class="card"><div class="card-head"><h2>Your account</h2></div><form id="pf" class="grid2">
         <label class="field">Display name<input type="text" name="display_name" maxlength="60" value="${esc(P.display_name || '')}"></label>
         <label class="field">Currency<select name="currency">${['EUR', 'USD', 'GBP', 'CHF'].map((c) => `<option ${P.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-        <label class="field">Opening balance (€)<input type="number" name="opening_balance" step="0.01" value="${P.opening_balance}"><span class="note">Cash you had before you started tracking</span></label>
-        <label class="field">Opening savings (€)<input type="number" name="opening_savings" step="0.01" min="0" value="${P.opening_savings}"><span class="note">Savings you had before tracking</span></label>
         <label class="field" style="grid-column:1/-1">AI model<select name="ai_model"><option value="claude-haiku-5-5" ${P.ai_model === 'claude-haiku-5-5' ? 'selected' : ''}>Claude Haiku — fastest, lowest cost</option><option value="claude-sonnet-5-5" ${P.ai_model === 'claude-sonnet-5-5' ? 'selected' : ''}>Claude Sonnet — smarter analysis</option></select></label>
         <div class="row" style="grid-column:1/-1;justify-content:space-between"><div class="seg" id="th"><button type="button" data-t="light" class="${document.documentElement.dataset.theme === 'light' ? 'on' : ''}">${icon('sun')} Light</button><button type="button" data-t="dark" class="${document.documentElement.dataset.theme === 'dark' ? 'on' : ''}">${icon('moon')} Dark</button></div><button class="btn primary" type="submit">Save profile</button></div>
       </form></div>
       <div class="card"><div class="card-head"><h2>Account & security</h2></div>
-        <div class="stat-list"><div class="stat"><span>Signed in as</span><b>${esc(state.user.email)}</b></div><div class="stat"><span>Data protection</span><b>Row-level security: only you</b></div></div>
+        <div class="stat-list"><div class="stat"><span>Signed in as</span><b>${esc(state.user.email)}${isAdmin() ? ' · Admin' : ''}</b></div><div class="stat"><span>Data protection</span><b>Row-level security: only you</b></div></div>
         <div class="row" style="margin-top:14px"><button class="btn sm" id="pw">Change password</button><button class="btn sm" id="json">${icon('download')}Download all my data</button><button class="btn sm danger" id="wipe">${icon('trash')}Delete all my data</button></div></div>
     </div>
     <div class="split even">
       ${['expense', 'income'].map((kind) => `<div class="card"><div class="card-head"><h2>${kind === 'expense' ? 'Expense' : 'Income'} categories</h2><button class="btn sm" data-addcat="${kind}">${icon('plus')}Add</button></div>
-        <div class="stat-list">${(kind === 'expense' ? exp : inc).map((c, i) => `<div class="stat"><span><span class="dot" style="background:${c.color || PALETTE[i % PALETTE.length]}"></span>${esc(c.name)} <span class="note">${state.txs.filter((t) => t.category_id === c.id).length} transactions</span></span><span><button class="btn ghost sm" data-ren="${c.id}">${icon('edit')}</button><button class="btn ghost sm" data-delcat="${c.id}">${icon('trash')}</button></span></div>`).join('')}</div></div>`).join('')}
+        <div class="stat-list">${(kind === 'expense' ? exp : inc).map((c, i) => `<div class="stat"><span><span class="dot" style="background:${c.color || PALETTE[i % PALETTE.length]}"></span>${esc(c.name)} <span class="note">${V().txs.filter((t) => t.category_id === c.id).length} transactions</span></span><span><button class="btn ghost sm" data-ren="${c.id}">${icon('edit')}</button><button class="btn ghost sm" data-delcat="${c.id}">${icon('trash')}</button></span></div>`).join('')}</div></div>`).join('')}
     </div>
     ${state.sources.length ? `<div class="card"><div class="card-head"><h2>Income sources</h2></div><div class="stat-list">${state.sources.map((s) => `<div class="stat"><span>${esc(s.name)}</span><button class="btn ghost sm" data-delsrc="${s.id}">${icon('trash')}</button></div>`).join('')}</div></div>` : ''}`;
+  page.querySelector('#addWs').onclick = () => wsForm();
+  page.querySelectorAll('[data-wsedit]').forEach((b) => b.onclick = () => wsForm(state.workspaces.find((w) => w.id === b.dataset.wsedit)));
+  page.querySelectorAll('[data-wsshare]').forEach((b) => b.onclick = () => shareDialog(b.dataset.wsshare));
+  page.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { appUi.switchWs(b.dataset.open); location.hash = 'overview'; });
   page.querySelector('#imp').onclick = () => importDialog();
   page.querySelector('#addRec').onclick = () => recurringForm();
-  page.querySelectorAll('[data-rec]').forEach((b) => b.onclick = () => recurringForm(state.recurring.find((r) => r.id === b.dataset.rec)));
-  page.querySelectorAll('[data-undo]').forEach((b) => b.onclick = async () => { const bt = state.imports.find((x) => x.id === b.dataset.undo); if (await confirmDialog('Undo this import?', `Deletes the ${bt.row_count} transactions from ${bt.file_name || 'this import'}.`)) undoImport(bt.id).then(() => toast('Import undone')).catch(toastError); });
+  page.querySelectorAll('[data-rec]').forEach((b) => b.onclick = () => recurringForm(V().recurring.find((r) => r.id === b.dataset.rec)));
+  page.querySelectorAll('[data-undo]').forEach((b) => b.onclick = async () => { const bt = V().imports.find((x) => x.id === b.dataset.undo); if (await confirmDialog('Undo this import?', `Deletes the ${bt.row_count} transactions from ${bt.file_name || 'this import'}.`)) undoImport(bt.id).then(() => toast('Import undone')).catch(toastError); });
   const lb = page.querySelector('#legacy'); if (lb) lb.onclick = (e) => busy(e.currentTarget, () => importLegacy(legacy)).catch(() => {});
   page.querySelector('#th').onclick = (e) => { const b = e.target.closest('button'); if (b) setTheme(b.dataset.t); };
   page.querySelector('#pf').onsubmit = (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target).entries());
-    busy(e.target.querySelector('[type=submit]'), async () => { if (!isFinite(+v.opening_balance) || !isFinite(+v.opening_savings)) throw new Error('Opening amounts must be numbers.');
-      await updateProfile({ display_name: v.display_name || null, currency: v.currency, opening_balance: +v.opening_balance || 0, opening_savings: +v.opening_savings || 0, ai_model: v.ai_model }); toast('Profile saved'); }).catch(() => {}); };
+    busy(e.target.querySelector('[type=submit]'), async () => { await updateProfile({ display_name: v.display_name || null, currency: v.currency, ai_model: v.ai_model }); toast('Saved'); }).catch(() => {}); };
   page.querySelectorAll('[data-addcat]').forEach((b) => b.onclick = () => textPrompt('New category', 'Name', '', (n) => addCategory(n, b.dataset.addcat).then(() => toast('Category added'))));
   page.querySelectorAll('[data-ren]').forEach((b) => b.onclick = () => { const c = state.catMap.get(b.dataset.ren); textPrompt('Rename category', 'Name', c.name, (n) => renameCategory(c.id, n).then(() => toast('Renamed'))); });
-  page.querySelectorAll('[data-delcat]').forEach((b) => b.onclick = async () => { const c = state.catMap.get(b.dataset.delcat); const n = state.txs.filter((t) => t.category_id === c.id).length;
+  page.querySelectorAll('[data-delcat]').forEach((b) => b.onclick = async () => { const c = state.catMap.get(b.dataset.delcat); const n = V().txs.filter((t) => t.category_id === c.id).length;
     if (await confirmDialog(`Delete “${c.name}”?`, n ? `${n} transactions will keep their amounts but become uncategorised. Budgets for it are removed.` : 'It has no transactions.')) deleteCategory(c.id).then(() => toast('Category deleted')).catch(toastError); });
   page.querySelectorAll('[data-delsrc]').forEach((b) => b.onclick = async () => { if (await confirmDialog('Delete income source?', 'Transactions keep their amounts.')) deleteSource(b.dataset.delsrc).catch(toastError); });
   page.querySelector('#pw').onclick = () => textPrompt('Change password', 'New password (min 8 characters)', '', async (p) => { if (p.length < 8) throw new Error('At least 8 characters.'); await updatePassword(p); toast('Password changed'); }, 'password');
   page.querySelector('#json').onclick = () => { const { user, catMap, srcMap, loaded, ...data } = state; download(`my-money-agent-${today()}.json`, JSON.stringify({ exported_at: new Date().toISOString(), ...data }, null, 1), 'application/json'); toast('Downloaded'); };
   page.querySelector('#wipe').onclick = async () => { if (await confirmDialog('Delete ALL your financial data?', 'Every transaction, investment, budget, goal and recurring item is permanently deleted. Download your data first if you may need it. This cannot be undone.', 'Delete everything')) busy(null, deleteAllMyData).then(() => toast('All data deleted')).catch(() => {}); };
+}
+function wsForm(w = null) {
+  modal({ title: w ? 'Edit profile' : 'New profile', body: `<form id="wf" class="grid2">
+      <label class="field" style="grid-column:1/-1">Name<input type="text" name="name" maxlength="60" value="${esc(w?.name || '')}" placeholder="e.g. Online store, Restaurant…" required></label>
+      <label class="field">Type<select name="kind"><option value="business" ${w?.kind !== 'personal' ? 'selected' : ''}>Business</option><option value="personal" ${w?.kind === 'personal' ? 'selected' : ''}>Personal</option></select></label>
+      <label class="field">Opening balance (€)<input type="number" name="opening_balance" step="0.01" value="${w ? +w.opening_balance : 0}"></label>
+      <label class="field">Opening savings (€)<input type="number" name="opening_savings" step="0.01" min="0" value="${w ? +w.opening_savings : 0}"></label></form>`,
+    foot: `${w ? `<button class="btn danger left" id="dw">${icon('trash')}Delete profile</button>` : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="sw">Save</button>`,
+    onMount: (ov, close) => {
+      ov.querySelector('#sw').onclick = (e) => busy(e.currentTarget, async () => { const v = Object.fromEntries(new FormData(ov.querySelector('#wf')).entries());
+        if (!isFinite(+v.opening_balance) || !isFinite(+v.opening_savings)) throw new Error('Opening amounts must be numbers.');
+        const patch = { name: v.name, kind: v.kind, opening_balance: +v.opening_balance || 0, opening_savings: +v.opening_savings || 0 };
+        if (w) await updateWorkspace(w.id, patch); else { const n = await addWorkspace(v.name, v.kind); await updateWorkspace(n.id, { opening_balance: patch.opening_balance, opening_savings: patch.opening_savings }); }
+        close(); toast(w ? 'Profile updated' : 'Profile added'); }).catch(() => {});
+      if (w) ov.querySelector('#dw').onclick = async () => { close(); const d = V(w.id);
+        if (await confirmDialog(`Delete “${w.name}”?`, `This permanently deletes the profile and everything in it: ${d.txs.length} transactions, ${d.invs.length} investments, budgets, goals and recurring items. Partners lose access. This cannot be undone.`, 'Delete profile')) {
+          try { await deleteWorkspace(w.id); toast('Profile deleted'); } catch (e) { toastError(e); } } };
+    } });
+}
+function shareDialog(wsId) {
+  const w = state.workspaces.find((x) => x.id === wsId); if (!w) return;
+  const draw = (ov) => { const m = state.members.filter((x) => x.workspace_id === wsId);
+    ov.querySelector('#mlist').innerHTML = m.length ? m.map((x) => `<div class="stat"><span>${esc(x.email)} <span class="badge">View only</span></span><button class="btn ghost sm" data-rm="${x.id}">Remove</button></div>`).join('') : '<p class="mute" style="margin:0">Not shared with anyone yet.</p>';
+    ov.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => busy(b, () => removeMember(b.dataset.rm)).then(() => { draw(ov); toast('Access removed'); }).catch(() => {})); };
+  modal({ title: `Share “${w.name}”`, body: `
+      <p class="small mute" style="margin:0">Partners get <b>view-only</b> access to this profile: its transactions, reports, budgets and investments. They cannot add, change or delete anything, and they never see your other profiles.</p>
+      <form id="mf" class="row" style="align-items:flex-end"><label class="field" style="flex:1">Partner's email<input type="email" name="email" placeholder="partner@example.com" required></label><button class="btn primary" type="submit">Give access</button></form>
+      <div class="stat-list" id="mlist"></div>
+      <p class="note" style="margin:0">Next, tell your partner to open <b>mymoneyagent.live</b>, choose “Create an account” with this same email, and confirm it. The profile then appears in their profile switcher.</p>`,
+    foot: '<button class="btn" data-close>Done</button>',
+    onMount: (ov) => { draw(ov); const f = ov.querySelector('#mf');
+      f.onsubmit = (e) => { e.preventDefault(); busy(f.querySelector('button'), () => addMember(wsId, f.email.value)).then(() => { f.email.value = ''; draw(ov); toast('Access given'); }).catch(() => {}); }; } });
 }
 function textPrompt(title, label, value, onSave, type = 'text') {
   modal({ title, body: `<label class="field">${esc(label)}<input type="${type}" id="tp" maxlength="80" value="${esc(value)}"></label>`, foot: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="ok">Save</button>',
@@ -585,7 +645,7 @@ function textPrompt(title, label, value, onSave, type = 'text') {
 }
 function recurringForm(r = null) {
   modal({ title: r ? 'Edit recurring transaction' : 'New recurring transaction', body: `<form id="rf" class="grid2">
-    <label class="field" style="grid-column:1/-1">Description<input type="text" name="description" maxlength="200" value="${esc(r?.description || '')}" placeholder="e.g. Rent, Salary, Netflix"></label>
+    ${wsSelect(r?.workspace_id)}<label class="field">Description<input type="text" name="description" maxlength="200" value="${esc(r?.description || '')}" placeholder="e.g. Rent, Salary, Netflix"></label>
     <label class="field">Type<select name="type">${Object.entries(TYPE_LABEL).map(([k, l]) => `<option value="${k}" ${r?.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="field">Amount (€)<input type="number" name="amount" min="0.01" step="0.01" value="${r?.amount ?? ''}"></label>
     <label class="field">Category<select name="category_id"><option value="">—</option>${state.cats.map((c) => `<option value="${c.id}" ${r?.category_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.kind === 'income' ? ' (income)' : ''}</option>`).join('')}</select></label>
@@ -606,7 +666,7 @@ function recurringForm(r = null) {
 function importDialog() {
   modal({ title: 'Import CSV or bank statement', wide: true, body: `
     <p class="small mute" style="margin:0">Download a CSV of your transactions from your bank's website or app (or any spreadsheet), then choose it here. Nothing is saved until you click Import.</p>
-    <div class="row"><label class="field">Source<select id="ik"><option value="bank_statement">Bank statement</option><option value="csv">Other CSV / spreadsheet</option></select></label><label class="field" style="flex:1">File<input type="file" id="ifile" accept=".csv,text/csv,.txt"></label></div>
+    <div class="row"><div id="iws">${wsSelect()}</div><label class="field">Source<select id="ik"><option value="bank_statement">Bank statement</option><option value="csv">Other CSV / spreadsheet</option></select></label><label class="field" style="flex:1">File<input type="file" id="ifile" accept=".csv,text/csv,.txt"></label></div>
     <div id="imap"></div>`, foot: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="go" disabled>Import</button>',
   onMount: (ov, close) => {
     let parsed = null, fileName = '';
@@ -653,10 +713,10 @@ function importDialog() {
     }
     ov.querySelector('#go').onclick = (e) => busy(e.currentTarget, async () => {
       const { out } = convert(); if (!out.length) throw new Error('Nothing to import.');
-      const kind = ov.querySelector('#ik').value; const batch = await createImport(kind, fileName, out.length);
-      const before = state.txs.length;
-      await addTransactions(out.map((t) => ({ ...t, source: kind, import_batch_id: batch.id })));
-      await finishImport(); close(); toast(`Imported ${state.txs.length - before} new transactions`);
+      const kind = ov.querySelector('#ik').value; const wsId = ov.querySelector('#iws select').value; const batch = await createImport(kind, fileName, out.length, wsId);
+      const before = V().txs.length;
+      await addTransactions(out.map((t) => ({ ...t, source: kind, import_batch_id: batch.id, workspace_id: wsId })));
+      await finishImport(); close(); toast(`Imported ${V().txs.length - before} new transactions`);
     }).catch(() => {});
   } });
 }
@@ -664,9 +724,9 @@ function importDialog() {
 // ---------- previous version (browser-only) data ----------
 function legacyEntries() { try { const j = JSON.parse(localStorage.getItem('money-agent-v1') || '{}'); return Array.isArray(j.entries) ? j.entries : []; } catch (e) { return []; } }
 async function importLegacy(entries) {
-  const batch = await createImport('legacy_import', 'Previous version (this browser)', entries.length);
+  const pw = writeWs(); const batch = await createImport('legacy_import', 'Previous version (this browser)', entries.length, pw);
   const rows = entries.map((e) => { const type = e.type === 'income' ? 'income' : 'expense'; const cat = findCategory(e.category, type) || findCategory(type === 'income' ? 'Other income' : 'Other expenses', type);
-    return { occurred_at: new Date((e.date || today()) + 'T12:00'), amount: Math.abs(+e.amount), type, description: (e.note || e.category || 'Imported').slice(0, 200), category_id: cat ? cat.id : null, notes: e.category && cat && cat.name !== e.category ? `Original category: ${e.category}` : null, source: 'legacy_import', external_id: `legacy:${e.id}`, import_batch_id: batch.id }; })
+    return { occurred_at: new Date((e.date || today()) + 'T12:00'), amount: Math.abs(+e.amount), type, description: (e.note || e.category || 'Imported').slice(0, 200), category_id: cat ? cat.id : null, notes: e.category && cat && cat.name !== e.category ? `Original category: ${e.category}` : null, source: 'legacy_import', external_id: `legacy:${e.id}`, import_batch_id: batch.id, workspace_id: pw }; })
     .filter((r) => r.amount > 0);
   await addTransactions(rows); await finishImport(); toast(`Imported ${rows.length} entries from the previous version`);
 }

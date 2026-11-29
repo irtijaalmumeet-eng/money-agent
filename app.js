@@ -1,11 +1,14 @@
 // App shell: authentication, sidebar navigation, routing, shared transaction form.
+import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs } from './store.js';
+import { ADMIN_EMAILS } from './config.js';
 import { sb, state, onChange, loadAll, signIn, signUp, sendReset, updatePassword, signOut, insertTransactions, updateTransaction, deleteTransaction, restoreTransaction, addSource } from './store.js';
 import { icon, toast, toastError, modal, busy, destroyCharts, confirmDialog } from './ui.js';
 import { esc, money, date, time, TYPE_LABEL, PAYMENT_METHODS } from './fmt.js';
 import { dayKey } from './finance.js';
 import { VIEWS } from './views.js';
 
-export const ui = { month: dayKey(new Date()).slice(0, 7), route: 'overview' };
+export const ui = { month: dayKey(new Date()).slice(0, 7), route: 'overview', switchWs: (id) => { setWs(id); syncWsSelect(); } };
+export const isAdmin = () => !!state.user && ADMIN_EMAILS.includes(String(state.user.email).toLowerCase());
 const NAV = [
   ['overview', 'Overview'], ['transactions', 'Transactions'], ['income', 'Income'], ['expenses', 'Expenses'],
   ['investments', 'Investments'], ['budgets', 'Budgets'], ['assistant', 'AI Financial Assistant'], ['reports', 'Reports'], ['settings', 'Settings'],
@@ -61,17 +64,18 @@ function shell() {
   root.innerHTML = `<div class="app">
     <aside class="side" id="side" aria-label="Main navigation">
       <div class="logo"><i>${icon('wallet')}</i>My Money Agent</div>
-      <nav class="nav">${NAV.map(([k, l]) => `<a href="#${k}" data-r="${k}">${icon(k)}<span>${l}</span></a>`).join('')}</nav>
+      <nav class="nav">${NAV.filter(([k]) => k !== 'assistant' || isAdmin()).map(([k, l]) => `<a href="#${k}" data-r="${k}">${icon(k)}<span>${l}</span></a>`).join('')}</nav>
       <div class="side-foot"><span id="who" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
         <button class="btn sm" id="out">${icon('logout')}Sign out</button></div>
     </aside>
     <div class="main">
       <header class="top no-print">
         <button class="icon-btn menu-btn" id="menu" aria-label="Open menu">${icon('menu')}</button>
+        <label class="field" style="display:flex;align-items:center;gap:8px"><span class="small hide-sm">Profile</span><select id="wsSel" style="min-height:38px;width:auto;max-width:220px;font-weight:600"></select></label>
         <div class="grow"></div>
         <label class="field" style="display:flex;align-items:center;gap:8px" id="monthWrap"><span class="small">Month</span><input type="month" id="month" style="min-height:38px;width:auto"></label>
         <button class="icon-btn" id="theme" aria-label="Switch light/dark mode">${icon(theme() === 'dark' ? 'sun' : 'moon')}</button>
-        <button class="btn primary" id="addTx">${icon('plus')}<span>Add</span></button>
+        <button class="btn primary no-ro" id="addTx">${icon('plus')}<span>Add</span></button>
       </header>
       <main class="page" id="page"></main>
     </div></div>`;
@@ -81,13 +85,24 @@ function shell() {
   root.querySelector('#addTx').onclick = () => txForm();
   root.querySelector('#menu').onclick = () => root.querySelector('#side').classList.toggle('open');
   root.querySelector('#side').addEventListener('click', (e) => { if (e.target.closest('a')) root.querySelector('#side').classList.remove('open'); });
+  syncWsSelect(); root.querySelector('#wsSel').onchange = (e) => ui.switchWs(e.target.value);
   const m = root.querySelector('#month'); m.value = ui.month;
   m.onchange = () => { if (/^\d{4}-\d{2}$/.test(m.value)) { ui.month = m.value; render(); } };
 }
 
+function syncWsSelect() {
+  const sel = document.getElementById('wsSel'); if (!sel) return;
+  const own = ownWs(), shared = state.workspaces.filter((w) => isShared(w.id));
+  sel.innerHTML = `<option value="all">All my profiles</option>${own.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}`
+    + (shared.length ? `<optgroup label="Shared with me (view only)">${shared.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</optgroup>` : '');
+  sel.value = state.ws;
+}
 export function render() {
   if (!state.loaded || !document.getElementById('page')) return;
-  const r = VIEWS[ui.route] ? ui.route : 'overview';
+  let r = VIEWS[ui.route] ? ui.route : 'overview';
+  if (r === 'assistant' && !isAdmin()) r = 'overview';
+  document.body.classList.toggle('ro', readOnly());
+  syncWsSelect();
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.r === r));
   document.getElementById('monthWrap').hidden = !['overview', 'income', 'expenses', 'budgets'].includes(r);
   document.title = `${NAV.find((n) => n[0] === r)[1]} · My Money Agent`;
@@ -102,11 +117,13 @@ function route() { ui.route = (location.hash.slice(1) || 'overview').split('?')[
 
 // ---------------- transaction form (shared) ----------------
 export function txForm(existing = null, preset = {}) {
+  if (existing && isShared(existing.workspace_id)) return; // view-only
   const t = existing ? { ...existing } : { type: 'expense', occurred_at: new Date().toISOString(), ...preset };
   const d = new Date(t.occurred_at);
   const dayVal = dayKey(d), timeVal = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const body = `<form id="txf" class="grid2" novalidate>
       <div style="grid-column:1/-1" class="seg" id="tseg">${Object.entries(TYPE_LABEL).map(([k, l]) => `<button type="button" data-t="${k}" class="${t.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <label class="field" style="grid-column:1/-1">Profile<select name="workspace_id">${ownWs().map((w) => `<option value="${w.id}" ${w.id === (t.workspace_id && !isShared(t.workspace_id) ? t.workspace_id : writeWs()) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
       <label class="field">Amount (€)<input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}"></label>
       <label class="field">Description<input type="text" name="description" maxlength="200" required value="${esc(t.description || '')}" placeholder="e.g. Groceries at Esselunga"></label>
       <label class="field">Date<input type="date" name="day" required value="${dayVal}"></label>
@@ -134,7 +151,7 @@ export function txForm(existing = null, preset = {}) {
     ov.querySelector('#txSave').onclick = (e) => busy(e.currentTarget, async () => {
       const v = Object.fromEntries(new FormData(f).entries());
       const when = new Date(`${v.day}T${v.time || '12:00'}`);
-      const row = { type, amount: v.amount, description: v.description, occurred_at: when, category_id: type === 'income' || type === 'expense' ? v.category_id || null : null,
+      const row = { workspace_id: v.workspace_id, type, amount: v.amount, description: v.description, occurred_at: when, category_id: type === 'income' || type === 'expense' ? v.category_id || null : null,
         payment_method: v.payment_method || null, notes: v.notes || null, source: existing ? existing.source : (t.source || 'manual') };
       const errs = [];
       if (!(Number(v.amount) > 0)) errs.push('Enter an amount greater than 0.');

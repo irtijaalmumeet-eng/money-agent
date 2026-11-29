@@ -1,6 +1,6 @@
 // AI assistant: Claude runs on the server (Supabase Edge Function); every number it uses
 // comes from these tools, which compute exact figures from the user's own database rows.
-import { sb, state, findCategory } from './store.js';
+import { sb, state, findCategory, V, findWs, wsName, writeWs } from './store.js';
 import { AI_FUNCTION } from './config.js';
 import * as F from './finance.js';
 import { getCurrency } from './fmt.js';
@@ -8,11 +8,17 @@ import { getCurrency } from './fmt.js';
 const isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 function needRange(i) { if (!isDay(i.from) || !isDay(i.to)) throw new Error('from and to must be YYYY-MM-DD'); if (i.from > i.to) throw new Error('from is after to'); }
 const r2 = (v) => v == null ? null : Math.round(v * 100) / 100;
+/** Data for the profile the AI asked about (default: the one selected in the app). */
+function D(i = {}) {
+  const ws = i.profile ? findWs(i.profile) : state.ws;
+  if (!ws) throw new Error('No profile named "' + i.profile + '". Profiles: ' + state.workspaces.map((w) => w.name).join(', '));
+  const d = V(ws); return { ...d, label: ws === 'all' ? 'All profiles combined' : wsName(ws) };
+}
 
-function summary(from, to) {
-  const s = F.summarize(state.txs, state.catMap, from, to);
+function summary(from, to, d) {
+  const s = F.summarize(d.txs, state.catMap, from, to);
   return {
-    period: { from, to }, transactions: s.count,
+    profile: d.label, period: { from, to }, transactions: s.count,
     income: s.income, expenses: s.expenses, net_profit: s.net,
     savings_deposits: s.savingsDeposits, savings_withdrawals: s.savingsWithdrawals,
     savings_rate_pct: r2(s.savingsRate), days_counted_for_averages: s.daysCounted,
@@ -26,15 +32,15 @@ function summary(from, to) {
 }
 
 export const TOOL_IMPL = {
-  financial_summary(i) { needRange(i); return summary(i.from, i.to); },
+  financial_summary(i) { needRange(i); return summary(i.from, i.to, D(i)); },
   compare_periods(i) {
-    needRange(i.current); needRange(i.previous);
-    const a = F.summarize(state.txs, state.catMap, i.current.from, i.current.to), b = F.summarize(state.txs, state.catMap, i.previous.from, i.previous.to);
-    const d = (x, y) => ({ current: x, previous: y, difference: r2(x - y), change_pct: r2(F.pctChange(x, y)) });
-    return { current: i.current, previous: i.previous, income: d(a.income, b.income), expenses: d(a.expenses, b.expenses), net_profit: d(a.net, b.net), transactions: { current: a.count, previous: b.count } };
+    needRange(i.current); needRange(i.previous); const d = D(i);
+    const a = F.summarize(d.txs, state.catMap, i.current.from, i.current.to), b = F.summarize(d.txs, state.catMap, i.previous.from, i.previous.to);
+    const diff = (x, y) => ({ current: x, previous: y, difference: r2(x - y), change_pct: r2(F.pctChange(x, y)) });
+    return { profile: d.label, current: i.current, previous: i.previous, income: diff(a.income, b.income), expenses: diff(a.expenses, b.expenses), net_profit: diff(a.net, b.net), transactions: { current: a.count, previous: b.count } };
   },
   query_transactions(i) {
-    let rows = state.txs.slice();
+    const d = D(i); let rows = d.txs.slice();
     if (i.from) rows = rows.filter((t) => F.dayKey(t.occurred_at) >= i.from);
     if (i.to) rows = rows.filter((t) => F.dayKey(t.occurred_at) <= i.to);
     if (i.type) rows = rows.filter((t) => t.type === i.type);
@@ -45,30 +51,32 @@ export const TOOL_IMPL = {
     const total = rows.reduce((s, t) => s + F.toCents(t.amount), 0);
     const limit = Math.min(200, Math.max(1, i.limit || 50));
     return {
-      matching: rows.length, total_amount: F.fromCents(total),
-      rows: rows.slice(0, limit).map((t) => ({ date: F.dayKey(t.occurred_at), time: new Date(t.occurred_at).toTimeString().slice(0, 5), description: t.description, amount: Number(t.amount), type: t.type, category: (state.catMap.get(t.category_id) || {}).name || null, payment_method: t.payment_method, notes: t.notes })),
+      profile: d.label, matching: rows.length, total_amount: F.fromCents(total),
+      rows: rows.slice(0, limit).map((t) => ({ profile: wsName(t.workspace_id), date: F.dayKey(t.occurred_at), time: new Date(t.occurred_at).toTimeString().slice(0, 5), description: t.description, amount: Number(t.amount), type: t.type, category: (state.catMap.get(t.category_id) || {}).name || null, payment_method: t.payment_method, notes: t.notes })),
       truncated: rows.length > limit,
     };
   },
-  get_balances() {
-    const b = F.balances(state.profile, state.txs, state.invTxs), p = F.portfolio(state.invs, state.invTxs, state.prices);
+  get_balances(i) {
+    const d = D(i); const b = F.balances(d.opening, d.txs, d.invTxs), p = F.portfolio(d.invs, d.invTxs, d.prices);
     return {
+      profile: d.label,
       available_balance: b.available, total_savings: b.savings,
-      opening_balance_included: Number(state.profile.opening_balance || 0), opening_savings_included: Number(state.profile.opening_savings || 0),
+      opening_balance_included: d.opening.opening_balance, opening_savings_included: d.opening.opening_savings,
       investments: { count: p.count, invested_capital_net: p.totalInvested, current_value: p.currentValue, profit_loss: p.profitLoss, roi_pct: r2(p.roiPct), investments_missing_current_price: p.missingPrices },
       note: 'Available balance = opening balance + income − expenses − money moved to savings + money taken from savings − investment purchases + investment sale proceeds.',
     };
   },
-  get_investments() {
-    const p = F.portfolio(state.invs, state.invTxs, state.prices);
-    return { totals: { invested_capital_net: p.totalInvested, cash_put_in: p.totalCashIn, cash_taken_out: p.totalCashOut, current_value: p.currentValue, profit_loss: p.profitLoss, roi_pct: r2(p.roiPct), missing_prices: p.missingPrices },
+  get_investments(i) {
+    const d = D(i); const p = F.portfolio(d.invs, d.invTxs, d.prices);
+    return { profile: d.label, totals: { invested_capital_net: p.totalInvested, cash_put_in: p.totalCashIn, cash_taken_out: p.totalCashOut, current_value: p.currentValue, profit_loss: p.profitLoss, roi_pct: r2(p.roiPct), missing_prices: p.missingPrices },
       investments: p.rows.map((r) => ({ ...r, returnPct: r2(r.returnPct), price_note: r.missingPrice ? 'No current price/value entered yet' : `${r.priceSource === 'api' ? 'From market data API' : 'Manually updated'}${r.priceUpdatedAt ? ' on ' + F.dayKey(r.priceUpdatedAt) : ''}` })),
       note: p.count === 0 ? 'No investments recorded.' : undefined };
   },
   get_budgets(i) {
     if (!/^\d{4}-\d{2}$/.test(i.month || '')) throw new Error('month must be YYYY-MM');
-    const rows = F.budgetProgress(state.budgets, state.catMap, state.txs, state.invTxs, i.month);
-    return { month: i.month, budgets: rows.map((r) => ({ ...r, pct: r2(r.pct) })), note: rows.length ? undefined : 'No budgets or targets set for this month.' };
+    const d = D(i); if (d.ws === 'all') return { note: 'Budgets are set per profile. Ask about one profile, e.g. Personal or a business.', profiles: state.workspaces.map((w) => w.name) };
+    const rows = F.budgetProgress(d.budgets, state.catMap, d.txs, d.invTxs, i.month);
+    return { profile: d.label, month: i.month, budgets: rows.map((r) => ({ ...r, pct: r2(r.pct) })), note: rows.length ? undefined : 'No budgets or targets set for this month.' };
   },
   calculate(i) { return { expression: i.expression, result: F.calculate(i.expression) }; },
 };
@@ -84,7 +92,7 @@ export function draftsFromProposal(input) {
       type: ['income', 'expense', 'savings_deposit', 'savings_withdrawal'].includes(p.type) ? p.type : 'expense',
       amount: Math.abs(Number(p.amount)) || 0, description: String(p.description || '').slice(0, 200) || 'Transaction',
       category_id: p.type === 'income' || p.type === 'expense' ? (cat ? cat.id : null) : null,
-      occurred_at: `${day}T${tm}`, payment_method: p.payment_method || null, notes: p.notes || null, source: 'ai',
+      workspace_id: writeWs(p.profile ? (findWs(p.profile) !== 'all' ? findWs(p.profile) : null) : null), occurred_at: `${day}T${tm}`, payment_method: p.payment_method || null, notes: p.notes || null, source: 'ai',
     };
   });
 }
@@ -101,6 +109,8 @@ export async function ask(history, userText, onEvent = () => {}) {
     categories: state.cats.filter((c) => c.kind === 'expense').map((c) => c.name),
     incomeCategories: state.cats.filter((c) => c.kind === 'income').map((c) => c.name),
     model: state.profile?.ai_model || 'claude-haiku-5-5',
+    profiles: state.workspaces.filter((w) => w.user_id === state.user.id).map((w) => `${w.name} (${w.kind})`),
+    selected: state.ws === 'all' ? 'all profiles combined' : wsName(state.ws),
   };
   for (let step = 0; step < 8; step++) {
     const { data, error } = await sb.functions.invoke(AI_FUNCTION, { body: { messages: history, ...ctx } });

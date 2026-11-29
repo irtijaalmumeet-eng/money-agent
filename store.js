@@ -9,14 +9,15 @@ export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
 });
 
 export const state = {
-  user: null, profile: null, loaded: false,
+  user: null, profile: null, loaded: false, workspaces: [], ws: 'all', members: [],
   txs: [], cats: [], catMap: new Map(), sources: [], srcMap: new Map(),
   invs: [], invTxs: [], prices: [], budgets: [], goals: [], recurring: [], dataSources: [], imports: [],
 };
 
 const listeners = new Set();
 export const onChange = (fn) => listeners.add(fn);
-const emit = () => listeners.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
+let version = 0;
+const emit = () => { version++; listeners.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } }); };
 
 function check({ data, error }) {
   if (error) { const e = new Error(friendly(error)); e.raw = error; throw e; }
@@ -55,7 +56,8 @@ export async function loadAll() {
   if (!user) throw new Error('Not signed in');
   state.user = user;
   if (!recurringChecked) { recurringChecked = true; try { await sb.rpc('process_recurring'); } catch (e) { console.warn('recurring', e); } }
-  const [profile, cats, sources, txs, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports] = await Promise.all([
+  let [members, workspaces, profile, cats, sources, txs, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports] = await Promise.all([
+    fetchAll('workspace_members'), fetchAll('workspaces', 'sort_order'),
     sb.from('profiles').select('*').eq('id', user.id).maybeSingle().then(check),
     fetchAll('categories', 'sort_order'), fetchAll('income_sources', 'name'),
     fetchAll('transactions', 'occurred_at', false), fetchAll('investments'), fetchAll('investment_transactions', 'occurred_at'),
@@ -65,8 +67,11 @@ export async function loadAll() {
   state.profile = profile || { id: user.id, currency: 'EUR', opening_balance: 0, opening_savings: 0, ai_model: 'claude-haiku-5-5' };
   if (!profile) { try { await sb.from('profiles').insert({ id: user.id }); } catch (e) { /* trigger normally creates it */ } }
   setCurrency(state.profile.currency);
+  state.workspaces = workspaces.sort((a, b) => (a.user_id === user.id ? 0 : 1) - (b.user_id === user.id ? 0 : 1) || a.sort_order - b.sort_order); state.members = members;
+  try { const saved = localStorage.getItem('mma-ws'); state.ws = saved && (saved === 'all' || workspaces.some((w) => w.id === saved)) ? saved : 'all'; } catch (e) { state.ws = 'all'; }
+  const allCats = cats; cats = cats.filter((c) => c.user_id === user.id);
   Object.assign(state, { cats, sources, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports });
-  state.catMap = new Map(cats.map((c) => [c.id, c]));
+  state.catMap = new Map(allCats.map((c) => [c.id, c]));
   state.srcMap = new Map(sources.map((s) => [s.id, s]));
   state.txs = txs.map(decorate);
   state.loaded = true;
@@ -77,7 +82,8 @@ function decorate(t) { const s = state.srcMap.get(t.income_source_id); return { 
 async function reload(...tables) {
   const map = {
     transactions: async () => { state.txs = (await fetchAll('transactions', 'occurred_at', false)).map(decorate); },
-    categories: async () => { state.cats = await fetchAll('categories', 'sort_order'); state.catMap = new Map(state.cats.map((c) => [c.id, c])); },
+    categories: async () => { const all = await fetchAll('categories', 'sort_order'); state.cats = all.filter((c) => c.user_id === state.user.id); state.catMap = new Map(all.map((c) => [c.id, c])); },
+    workspace_members: async () => { state.members = await fetchAll('workspace_members'); },
     income_sources: async () => { state.sources = await fetchAll('income_sources', 'name'); state.srcMap = new Map(state.sources.map((s) => [s.id, s])); state.txs = state.txs.map(decorate); },
     investments: async () => { state.invs = await fetchAll('investments'); },
     investment_transactions: async () => { state.invTxs = await fetchAll('investment_transactions', 'occurred_at'); },
@@ -87,10 +93,67 @@ async function reload(...tables) {
     recurring_transactions: async () => { state.recurring = await fetchAll('recurring_transactions', 'next_date'); },
     data_sources: async () => { state.dataSources = await fetchAll('data_sources'); },
     import_batches: async () => { state.imports = await fetchAll('import_batches', 'created_at', false); },
+    workspaces: async () => { state.workspaces = await fetchAll('workspaces', 'sort_order'); if (state.ws !== 'all' && !state.workspaces.some((w) => w.id === state.ws)) setWs('all', false); },
     profiles: async () => { state.profile = check(await sb.from('profiles').select('*').eq('id', state.user.id).single()); setCurrency(state.profile.currency); },
   };
   await Promise.all(tables.map((t) => map[t]()));
   emit();
+}
+
+// ---------------- Profiles (workspaces) ----------------
+export function setWs(id, notify = true) { state.ws = id; try { localStorage.setItem('mma-ws', id); } catch (e) {} if (notify) emit(); else version++; }
+export const ownWs = () => state.workspaces.filter((w) => w.user_id === state.user?.id);
+export const isShared = (id) => { const w = state.workspaces.find((x) => x.id === id); return !!w && w.user_id !== state.user?.id; };
+/** True when the selected profile was shared with me read-only. */
+export const readOnly = () => state.ws !== 'all' && isShared(state.ws);
+export const personalWs = () => ownWs().find((w) => w.kind === 'personal') || ownWs()[0];
+/** Profile used for new records: the selected one, or Personal when "All profiles" is selected. */
+export const writeWs = (preferred) => preferred || (state.ws !== 'all' && !isShared(state.ws) ? state.ws : (personalWs() || {}).id) || null;
+export const wsName = (id) => (state.workspaces.find((w) => w.id === id) || {}).name || '';
+export function findWs(name) {
+  if (!name) return null; const n = String(name).toLowerCase().trim(); if (n === 'all') return 'all';
+  const w = state.workspaces.find((x) => x.name.toLowerCase() === n) || state.workspaces.find((x) => x.name.toLowerCase().includes(n) || n.includes(x.name.toLowerCase()));
+  return w ? w.id : null;
+}
+let vcache = { key: null, val: null };
+/** Records of one profile (or all of them). Every page reads its data through this. */
+export function V(ws = state.ws) {
+  const key = version + ':' + ws; if (vcache.key === key) return vcache.val;
+  const own = new Set(ownWs().map((w) => w.id));
+  const f = ws === 'all' ? (x) => own.has(x.workspace_id) : (x) => x.workspace_id === ws;
+  const invs = state.invs.filter(f); const ids = new Set(invs.map((i) => i.id));
+  const wss = ws === 'all' ? ownWs() : state.workspaces.filter((w) => w.id === ws);
+  const val = {
+    ws, txs: state.txs.filter(f), invs, invTxs: state.invTxs.filter((t) => ids.has(t.investment_id)), prices: state.prices.filter((p) => ids.has(p.investment_id)),
+    budgets: state.budgets.filter(f), goals: state.goals.filter(f), recurring: state.recurring.filter(f), imports: state.imports.filter(f),
+    opening: { opening_balance: wss.reduce((a, w) => a + Number(w.opening_balance || 0), 0), opening_savings: wss.reduce((a, w) => a + Number(w.opening_savings || 0), 0) },
+  };
+  vcache = { key, val }; return val;
+}
+export async function addWorkspace(name, kind = 'business') {
+  name = String(name || '').trim(); if (!name) throw new Error('Name is required.');
+  if (state.workspaces.some((w) => w.name.toLowerCase() === name.toLowerCase())) throw new Error('A profile with that name already exists.');
+  const colors = ['#2563eb', '#f97316', '#7c3aed', '#db2777', '#0ea5e9', '#eab308', '#14b8a6'];
+  const row = check(await sb.from('workspaces').insert({ name: name.slice(0, 60), kind, sort_order: state.workspaces.length, color: colors[state.workspaces.length % colors.length] }).select().single());
+  await reload('workspaces'); return row;
+}
+export async function updateWorkspace(id, patch) {
+  if (patch.name != null) { patch.name = String(patch.name).trim(); if (!patch.name) throw new Error('Name is required.');
+    if (state.workspaces.some((w) => w.id !== id && w.name.toLowerCase() === patch.name.toLowerCase())) throw new Error('A profile with that name already exists.'); }
+  check(await sb.from('workspaces').update(patch).eq('id', id)); await reload('workspaces');
+}
+export async function addMember(workspace_id, email) {
+  email = String(email || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Enter a valid email address.');
+  if (email === String(state.user.email).toLowerCase()) throw new Error('That is your own email.');
+  check(await sb.from('workspace_members').insert({ workspace_id, email, role: 'viewer' })); await reload('workspace_members');
+}
+export async function removeMember(id) { check(await sb.from('workspace_members').delete().eq('id', id)); await reload('workspace_members'); }
+export async function deleteWorkspace(id) {
+  if (ownWs().length <= 1) throw new Error('You need at least one profile.');
+  check(await sb.from('workspaces').delete().eq('id', id));
+  if (state.ws === id) setWs('all', false);
+  await loadAll();
 }
 
 // ---------------- Validation ----------------
@@ -105,11 +168,12 @@ export function validateTx(t) {
   if (String(t.description || '').length > 200) errs.push('Description is too long (max 200).');
   const d = new Date(t.occurred_at); if (isNaN(d)) errs.push('Date is not valid.');
   if (t.category_id && !state.catMap.has(t.category_id)) errs.push('Unknown category.');
+  if (t.workspace_id && !state.workspaces.some((w) => w.id === t.workspace_id)) errs.push('Unknown profile.');
   return errs;
 }
 function cleanTx(t) {
   return {
-    occurred_at: new Date(t.occurred_at).toISOString(), description: String(t.description).trim().slice(0, 200),
+    workspace_id: writeWs(t.workspace_id), occurred_at: new Date(t.occurred_at).toISOString(), description: String(t.description).trim().slice(0, 200),
     amount: Math.round(Number(t.amount) * 100) / 100, type: t.type, category_id: t.category_id || null,
     income_source_id: t.income_source_id || null, payment_method: t.payment_method ? String(t.payment_method).slice(0, 40) : null,
     notes: t.notes ? String(t.notes).slice(0, 1000) : null, source: t.source || 'manual',
@@ -163,7 +227,7 @@ export function findCategory(name, kind) {
 export async function addInvestment(inv) {
   if (!inv.name || !String(inv.name).trim()) throw new Error('Name is required.');
   const row = check(await sb.from('investments').insert({
-    name: String(inv.name).trim().slice(0, 100), asset_type: inv.asset_type, symbol: inv.symbol || null,
+    workspace_id: writeWs(inv.workspace_id), name: String(inv.name).trim().slice(0, 100), asset_type: inv.asset_type, symbol: inv.symbol || null,
     tracking: inv.tracking, notes: inv.notes || null,
   }).select().single());
   await reload('investments'); return row;
@@ -198,17 +262,18 @@ export async function setInvestmentPrice(inv, { price, value }) {
 }
 
 // ---------------- Budgets & goals ----------------
-export async function setBudget({ kind, category_id = null, month = null, amount }) {
-  let q = sb.from('budgets').delete().eq('kind', kind);
+export async function setBudget({ kind, category_id = null, month = null, amount, workspace_id }) {
+  workspace_id = writeWs(workspace_id);
+  let q = sb.from('budgets').delete().eq('kind', kind).eq('workspace_id', workspace_id);
   q = category_id ? q.eq('category_id', category_id) : q.is('category_id', null);
   q = month ? q.eq('month', month) : q.is('month', null);
   check(await q);
-  if (amount != null && amount !== '' && Number(amount) > 0) check(await sb.from('budgets').insert({ kind, category_id, month, amount: Math.round(Number(amount) * 100) / 100 }));
+  if (amount != null && amount !== '' && Number(amount) > 0) check(await sb.from('budgets').insert({ workspace_id, kind, category_id, month, amount: Math.round(Number(amount) * 100) / 100 }));
   await reload('budgets');
 }
 export async function deleteBudget(id) { check(await sb.from('budgets').delete().eq('id', id)); await reload('budgets'); }
 export async function saveGoal(g) {
-  const row = { name: String(g.name || '').trim(), target_amount: Number(g.target_amount), saved_amount: Number(g.saved_amount || 0), target_date: g.target_date || null };
+  const row = { workspace_id: writeWs(g.workspace_id), name: String(g.name || '').trim(), target_amount: Number(g.target_amount), saved_amount: Number(g.saved_amount || 0), target_date: g.target_date || null };
   if (!row.name) throw new Error('Name is required.'); if (!(row.target_amount > 0)) throw new Error('Target must be greater than 0.');
   if (g.id) check(await sb.from('financial_goals').update(row).eq('id', g.id)); else check(await sb.from('financial_goals').insert(row));
   await reload('financial_goals');
@@ -218,7 +283,7 @@ export async function deleteGoal(id) { check(await sb.from('financial_goals').de
 // ---------------- Recurring ----------------
 export async function saveRecurring(r) {
   const row = {
-    description: String(r.description || '').trim(), amount: Number(r.amount), type: r.type, category_id: r.category_id || null,
+    workspace_id: writeWs(r.workspace_id), description: String(r.description || '').trim(), amount: Number(r.amount), type: r.type, category_id: r.category_id || null,
     payment_method: r.payment_method || null, frequency: r.frequency, next_date: r.next_date, end_date: r.end_date || null, active: r.active !== false,
   };
   if (!row.description) throw new Error('Description is required.'); if (!(row.amount > 0)) throw new Error('Amount must be greater than 0.');
@@ -233,10 +298,10 @@ export async function deleteRecurring(id) { check(await sb.from('recurring_trans
 export async function updateProfile(patch) { check(await sb.from('profiles').update(patch).eq('id', state.user.id)); await reload('profiles'); }
 
 // ---------------- Imports ----------------
-export async function createImport(kind, fileName, count) {
+export async function createImport(kind, fileName, count, workspace_id) {
   let src = state.dataSources.find((d) => d.kind === kind);
   if (!src) { src = check(await sb.from('data_sources').insert({ kind, name: kind === 'csv' ? 'CSV import' : kind === 'bank_statement' ? 'Bank statement import' : 'Imported from old version' }).select().single()); }
-  const batch = check(await sb.from('import_batches').insert({ source_id: src.id, file_name: fileName, row_count: count }).select().single());
+  const batch = check(await sb.from('import_batches').insert({ workspace_id: writeWs(workspace_id), source_id: src.id, file_name: fileName, row_count: count }).select().single());
   check(await sb.from('data_sources').update({ last_sync_at: new Date().toISOString() }).eq('id', src.id));
   return batch;
 }
