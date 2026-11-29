@@ -1,9 +1,10 @@
 // App shell: authentication, sidebar navigation, routing, shared transaction form.
 import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs } from './store.js';
 import { ADMIN_EMAILS } from './config.js';
+import { updateProfile } from './store.js';
 import { sb, state, onChange, loadAll, signIn, signUp, sendReset, updatePassword, signOut, insertTransactions, updateTransaction, deleteTransaction, restoreTransaction, addSource } from './store.js';
 import { icon, toast, toastError, modal, busy, destroyCharts, confirmDialog } from './ui.js';
-import { esc, money, date, time, TYPE_LABEL, PAYMENT_METHODS } from './fmt.js';
+import { esc, money, date, time, TYPE_LABEL, PAYMENT_METHODS, currencySymbol, CURRENCIES, getCurrency } from './fmt.js';
 import { dayKey } from './finance.js';
 import { VIEWS } from './views.js';
 
@@ -73,6 +74,7 @@ function shell() {
         <button class="icon-btn menu-btn" id="menu" aria-label="Open menu">${icon('menu')}</button>
         <label class="field" style="display:flex;align-items:center;gap:8px"><span class="small hide-sm">Profile</span><select id="wsSel" style="min-height:38px;width:auto;max-width:220px;font-weight:600"></select></label>
         <div class="grow"></div>
+        <label class="field" style="display:flex;align-items:center;gap:8px" title="Currency"><span class="small hide-sm">Currency</span><select id="curSel" style="min-height:38px;width:auto;max-width:120px;font-weight:600" aria-label="Currency"></select></label>
         <label class="field" style="display:flex;align-items:center;gap:8px" id="monthWrap"><span class="small">Month</span><input type="month" id="month" style="min-height:38px;width:auto"></label>
         <button class="icon-btn" id="theme" aria-label="Switch light/dark mode">${icon(theme() === 'dark' ? 'sun' : 'moon')}</button>
         <button class="btn primary no-ro" id="addTx">${icon('plus')}<span>Add</span></button>
@@ -86,6 +88,10 @@ function shell() {
   root.querySelector('#menu').onclick = () => root.querySelector('#side').classList.toggle('open');
   root.querySelector('#side').addEventListener('click', (e) => { if (e.target.closest('a')) root.querySelector('#side').classList.remove('open'); });
   syncWsSelect(); root.querySelector('#wsSel').onchange = (e) => ui.switchWs(e.target.value);
+  const cur = root.querySelector('#curSel');
+  cur.innerHTML = CURRENCIES.map(([c, n]) => `<option value="${c}" title="${esc(n)}">${c} ${esc(currencySymbol(c)) !== c ? '· ' + esc(currencySymbol(c)) : ''}</option>`).join('');
+  cur.value = getCurrency();
+  cur.onchange = async () => { const c = cur.value; try { await updateProfile({ currency: c }); toast(`Currency: ${c}. Amounts are shown in ${c}; they are not converted.`); } catch (e) { toastError(e); cur.value = getCurrency(); } };
   const m = root.querySelector('#month'); m.value = ui.month;
   m.onchange = () => { if (/^\d{4}-\d{2}$/.test(m.value)) { ui.month = m.value; render(); } };
 }
@@ -102,7 +108,7 @@ export function render() {
   let r = VIEWS[ui.route] ? ui.route : 'overview';
   if (r === 'assistant' && !isAdmin()) r = 'overview';
   document.body.classList.toggle('ro', readOnly());
-  syncWsSelect();
+  syncWsSelect(); { const cs = document.getElementById("curSel"); if (cs) cs.value = getCurrency(); }
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.r === r));
   document.getElementById('monthWrap').hidden = !['overview', 'income', 'expenses', 'budgets'].includes(r);
   document.title = `${NAV.find((n) => n[0] === r)[1]} · My Money Agent`;
@@ -124,7 +130,7 @@ export function txForm(existing = null, preset = {}) {
   const body = `<form id="txf" class="grid2" novalidate>
       <div style="grid-column:1/-1" class="seg" id="tseg">${Object.entries(TYPE_LABEL).map(([k, l]) => `<button type="button" data-t="${k}" class="${t.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <label class="field" style="grid-column:1/-1">Profile<select name="workspace_id">${ownWs().map((w) => `<option value="${w.id}" ${w.id === (t.workspace_id && !isShared(t.workspace_id) ? t.workspace_id : writeWs()) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
-      <label class="field">Amount (€)<input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}"></label>
+      <label class="field">Amount (${currencySymbol()})<input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}"></label>
       <label class="field">Description<input type="text" name="description" maxlength="200" required value="${esc(t.description || '')}" placeholder="e.g. Groceries at Esselunga"></label>
       <label class="field">Date<input type="date" name="day" required value="${dayVal}"></label>
       <label class="field">Time<input type="time" name="time" value="${timeVal}"></label>

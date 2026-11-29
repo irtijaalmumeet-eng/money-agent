@@ -3,7 +3,7 @@ import { state, V, ownWs, isShared, readOnly, wsName, writeWs, addWorkspace, upd
   setBudget, saveGoal, deleteGoal, saveRecurring, deleteRecurring, updateProfile, addCategory, renameCategory, deleteCategory, deleteSource,
   createImport, finishImport, undoImport, deleteAllMyData, updatePassword } from './store.js';
 import * as F from './finance.js';
-import { money, signedMoney, pct, plainPct, num, date, dateLong, dateShort, time, monthName, monthShort, esc, TYPE_LABEL, ASSET_LABEL, SOURCE_LABEL, PAYMENT_METHODS } from './fmt.js';
+import { money, signedMoney, pct, plainPct, num, date, dateLong, dateShort, time, monthName, monthShort, esc, TYPE_LABEL, ASSET_LABEL, SOURCE_LABEL, PAYMENT_METHODS, currencySymbol, CURRENCIES } from './fmt.js';
 import { icon, chart, C, PALETTE, modal, toast, toastError, busy, confirmDialog, download, toCSV } from './ui.js';
 import { txForm, removeTx, ui as appUi, setTheme, render, isAdmin } from './app.js';
 import { ask, draftsFromProposal } from './ai.js';
@@ -352,9 +352,9 @@ function opForm(inv, kind = 'buy', first = false) {
       <label class="field" style="grid-column:1/-1">Operation<select name="kind">${kinds.map(([k, l]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field">Date<input type="date" name="day" value="${today()}" required></label>
       ${units ? `<label class="field">Quantity<input type="number" name="quantity" step="any" min="0" inputmode="decimal" required></label>
-      <label class="field">Price per unit (€)<input type="number" name="price" step="any" min="0" inputmode="decimal" required></label>` : ''}
-      <label class="field">Amount (€)<input type="number" name="amount" step="0.01" min="0" inputmode="decimal" required>${units ? '<span class="note">Filled from quantity × price — edit if different</span>' : ''}</label>
-      <label class="field">Fees (€)<input type="number" name="fees" step="0.01" min="0" value="0" inputmode="decimal"></label>
+      <label class="field">Price per unit (${currencySymbol()})<input type="number" name="price" step="any" min="0" inputmode="decimal" required></label>` : ''}
+      <label class="field">Amount (${currencySymbol()})<input type="number" name="amount" step="0.01" min="0" inputmode="decimal" required>${units ? '<span class="note">Filled from quantity × price — edit if different</span>' : ''}</label>
+      <label class="field">Fees (${currencySymbol()})<input type="number" name="fees" step="0.01" min="0" value="0" inputmode="decimal"></label>
       <label class="field" style="grid-column:1/-1;display:flex;flex-direction:row;align-items:center;gap:8px;color:var(--ink)"><input type="checkbox" name="affects" checked style="width:18px;height:18px"> Paid from / returned to my available balance</label>
       <label class="field" style="grid-column:1/-1">Notes<input type="text" name="notes" maxlength="300"></label></form>`,
     foot: `<button class="btn" data-close>${first ? 'Skip' : 'Cancel'}</button><button class="btn primary" id="sv">Save</button>`,
@@ -368,7 +368,7 @@ function opForm(inv, kind = 'buy', first = false) {
 }
 function priceForm(inv) {
   const units = inv.tracking === 'units';
-  modal({ title: `Update ${units ? 'price' : 'value'} — ${inv.name}`, body: `<form id="pf"><label class="field">${units ? 'Current price per unit (€)' : 'Current total value (€)'}<input type="number" name="v" step="any" min="0" inputmode="decimal" required value="${units ? inv.current_price ?? '' : inv.current_value ?? ''}"></label>
+  modal({ title: `Update ${units ? 'price' : 'value'} — ${inv.name}`, body: `<form id="pf"><label class="field">${units ? 'Current price per unit' : 'Current total value'} (${currencySymbol()})<input type="number" name="v" step="any" min="0" inputmode="decimal" required value="${units ? inv.current_price ?? '' : inv.current_value ?? ''}"></label>
       <p class="note">Saved as “manually updated” today and kept in this investment's price history.</p></form>`,
     foot: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="sv">Save</button>',
     onMount: (ov, close) => { ov.querySelector('#sv').onclick = (e) => busy(e.currentTarget, async () => { const v = ov.querySelector('[name=v]').value; if (v === '') throw new Error('Enter a value.'); await setInvestmentPrice(inv, units ? { price: v } : { value: v }); close(); toast('Updated'); }).catch(() => {}); } });
@@ -446,7 +446,7 @@ function budgets(page, u) {
 }
 function goalForm(g = null) {
   modal({ title: g ? 'Edit goal' : 'New goal', body: `<form id="gf" class="grid2">${wsSelect(g?.workspace_id)}<label class="field">Name<input type="text" name="name" maxlength="100" value="${esc(g?.name || '')}" required></label>
-    <label class="field">Target (€)<input type="number" name="target_amount" min="1" step="0.01" value="${g?.target_amount ?? ''}" required></label><label class="field">Saved so far (€)<input type="number" name="saved_amount" min="0" step="0.01" value="${g?.saved_amount ?? 0}"></label>
+    <label class="field">Target (${currencySymbol()})<input type="number" name="target_amount" min="1" step="0.01" value="${g?.target_amount ?? ''}" required></label><label class="field">Saved so far (${currencySymbol()})<input type="number" name="saved_amount" min="0" step="0.01" value="${g?.saved_amount ?? 0}"></label>
     <label class="field">Target date (optional)<input type="date" name="target_date" value="${g?.target_date || ''}"></label></form>`,
     foot: `${g ? `<button class="btn danger left" id="dg">${icon('trash')}Delete</button>` : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="sg">Save</button>`,
     onMount: (ov, close) => { ov.querySelector('#sg').onclick = (e) => busy(e.currentTarget, async () => { await saveGoal({ ...Object.fromEntries(new FormData(ov.querySelector('#gf')).entries()), id: g?.id }); close(); toast('Goal saved'); }).catch(() => {});
@@ -573,7 +573,7 @@ function settings(page) {
     <div class="split even">
       <div class="card"><div class="card-head"><h2>Your account</h2></div><form id="pf" class="grid2">
         <label class="field">Display name<input type="text" name="display_name" maxlength="60" value="${esc(P.display_name || '')}"></label>
-        <label class="field">Currency<select name="currency">${['EUR', 'USD', 'GBP', 'CHF'].map((c) => `<option ${P.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+        <label class="field">Currency<select name="currency">${CURRENCIES.map(([c, n]) => `<option value="${c}" ${P.currency === c ? 'selected' : ''}>${c} · ${esc(n)}</option>`).join('')}</select></label>
         <label class="field" style="grid-column:1/-1">AI model<select name="ai_model"><option value="claude-haiku-5-5" ${P.ai_model === 'claude-haiku-5-5' ? 'selected' : ''}>Claude Haiku — fastest, lowest cost</option><option value="claude-sonnet-5-5" ${P.ai_model === 'claude-sonnet-5-5' ? 'selected' : ''}>Claude Sonnet — smarter analysis</option></select></label>
         <div class="row" style="grid-column:1/-1;justify-content:space-between"><div class="seg" id="th"><button type="button" data-t="light" class="${document.documentElement.dataset.theme === 'light' ? 'on' : ''}">${icon('sun')} Light</button><button type="button" data-t="dark" class="${document.documentElement.dataset.theme === 'dark' ? 'on' : ''}">${icon('moon')} Dark</button></div><button class="btn primary" type="submit">Save profile</button></div>
       </form></div>
@@ -611,8 +611,8 @@ function wsForm(w = null) {
   modal({ title: w ? 'Edit profile' : 'New profile', body: `<form id="wf" class="grid2">
       <label class="field" style="grid-column:1/-1">Name<input type="text" name="name" maxlength="60" value="${esc(w?.name || '')}" placeholder="e.g. Online store, Restaurant…" required></label>
       <label class="field">Type<select name="kind"><option value="business" ${w?.kind !== 'personal' ? 'selected' : ''}>Business</option><option value="personal" ${w?.kind === 'personal' ? 'selected' : ''}>Personal</option></select></label>
-      <label class="field">Opening balance (€)<input type="number" name="opening_balance" step="0.01" value="${w ? +w.opening_balance : 0}"></label>
-      <label class="field">Opening savings (€)<input type="number" name="opening_savings" step="0.01" min="0" value="${w ? +w.opening_savings : 0}"></label></form>`,
+      <label class="field">Opening balance (${currencySymbol()})<input type="number" name="opening_balance" step="0.01" value="${w ? +w.opening_balance : 0}"></label>
+      <label class="field">Opening savings (${currencySymbol()})<input type="number" name="opening_savings" step="0.01" min="0" value="${w ? +w.opening_savings : 0}"></label></form>`,
     foot: `${w ? `<button class="btn danger left" id="dw">${icon('trash')}Delete profile</button>` : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="sw">Save</button>`,
     onMount: (ov, close) => {
       ov.querySelector('#sw').onclick = (e) => busy(e.currentTarget, async () => { const v = Object.fromEntries(new FormData(ov.querySelector('#wf')).entries());
@@ -647,7 +647,7 @@ function recurringForm(r = null) {
   modal({ title: r ? 'Edit recurring transaction' : 'New recurring transaction', body: `<form id="rf" class="grid2">
     ${wsSelect(r?.workspace_id)}<label class="field">Description<input type="text" name="description" maxlength="200" value="${esc(r?.description || '')}" placeholder="e.g. Rent, Salary, Netflix"></label>
     <label class="field">Type<select name="type">${Object.entries(TYPE_LABEL).map(([k, l]) => `<option value="${k}" ${r?.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    <label class="field">Amount (€)<input type="number" name="amount" min="0.01" step="0.01" value="${r?.amount ?? ''}"></label>
+    <label class="field">Amount (${currencySymbol()})<input type="number" name="amount" min="0.01" step="0.01" value="${r?.amount ?? ''}"></label>
     <label class="field">Category<select name="category_id"><option value="">—</option>${state.cats.map((c) => `<option value="${c.id}" ${r?.category_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.kind === 'income' ? ' (income)' : ''}</option>`).join('')}</select></label>
     <label class="field">Payment method<input type="text" name="payment_method" list="pmL" value="${esc(r?.payment_method || '')}"><datalist id="pmL">${PAYMENT_METHODS.map((p) => `<option value="${p}">`).join('')}</datalist></label>
     <label class="field">Frequency<select name="frequency">${[['monthly', 'Monthly'], ['weekly', 'Weekly'], ['daily', 'Daily'], ['yearly', 'Yearly']].map(([k, l]) => `<option value="${k}" ${r?.frequency === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>

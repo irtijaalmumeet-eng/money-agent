@@ -206,3 +206,5 @@ p>svg,h3>svg,span>svg{width:16px;height:16px;vertical-align:-3px}
 @media(max-width:600px){#monthWrap>span{display:none}#monthWrap input{max-width:150px}.top{gap:8px;padding:10px 12px}}
 .ro .no-ro{display:none!important}
 @media(max-width:600px){.hide-sm{display:none}#wsSel{max-width:130px}}
+@media(max-width:600px){.top{flex-wrap:wrap}#curSel{max-width:96px}}
+@media(max-width:600px){.field>span.hide-sm{display:none}}
