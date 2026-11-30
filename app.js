@@ -77,7 +77,9 @@ function shell() {
         <label class="field" style="display:flex;align-items:center;gap:8px"><span class="small hide-sm">Profile</span><select id="wsSel" style="min-height:38px;width:auto;max-width:220px;font-weight:600"></select></label>
         <div class="grow"></div>
         <label class="field" style="display:flex;align-items:center;gap:8px" title="Currency"><span class="small hide-sm" id="curLbl">Currency</span><select id="curSel" style="min-height:38px;width:auto;max-width:120px;font-weight:600" aria-label="Currency"></select></label>
-        <label class="field" style="display:flex;align-items:center;gap:8px" id="monthWrap"><span class="small">Month</span><input type="month" id="month" style="min-height:38px;width:auto"><span class="small">to</span><input type="month" id="monthTo" style="min-height:38px;width:auto" title="Pick a later month to add several months together"></label>
+        <div class="field" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap" id="monthWrap"><select id="perMode" style="min-height:38px;width:auto;font-weight:600" aria-label="Pick months or exact dates"><option value="m">Months</option><option value="d">Dates</option></select>
+          <span id="pmM" style="display:flex;align-items:center;gap:6px"><input type="month" id="month" style="min-height:38px;width:auto" aria-label="From month"><span class="small">to</span><input type="month" id="monthTo" style="min-height:38px;width:auto" aria-label="To month"></span>
+          <span id="pmD" style="display:none;align-items:center;gap:6px"><input type="date" id="dFrom" style="min-height:38px;width:auto" aria-label="From date"><span class="small">to</span><input type="date" id="dTo" style="min-height:38px;width:auto" aria-label="To date"></span></div>
         <button class="icon-btn" id="theme" aria-label="Switch light/dark mode">${icon(theme() === 'dark' ? 'sun' : 'moon')}</button>
         <button class="btn primary no-ro" id="addTx">${icon('plus')}<span>Add</span></button>
       </header>
@@ -102,6 +104,17 @@ function shell() {
   const setRange = () => { const ok = (v) => /^\d{4}-\d{2}$/.test(v); if (!ok(m.value)) return; let a = m.value, b = ok(mt.value) ? mt.value : a; if (b < a) [a, b] = [b, a];
     m.value = a; mt.value = b; ui.month = a; ui.monthTo = b === a ? null : b; render(); };
   m.onchange = () => { if (!ui.monthTo) mt.value = m.value; setRange(); }; mt.onchange = setRange;
+  // exact dates
+  const pm = root.querySelector('#perMode'), df = root.querySelector('#dFrom'), dt = root.querySelector('#dTo');
+  const showMode = () => { const d = !!ui.dateFrom; pm.value = d ? 'd' : 'm'; root.querySelector('#pmM').style.display = d ? 'none' : 'flex'; root.querySelector('#pmD').style.display = d ? 'flex' : 'none'; if (d) { df.value = ui.dateFrom; dt.value = ui.dateTo; } };
+  pm.onchange = () => {
+    if (pm.value === 'd') { const end = ui.monthTo || ui.month, [ey, em] = end.split('-').map(Number), last = dayKey(new Date(ey, em, 0)), td = dayKey(new Date());
+      ui.dateFrom = `${ui.month}-01`; ui.dateTo = last > td ? td : last; if (ui.dateTo < ui.dateFrom) ui.dateTo = ui.dateFrom; }
+    else { ui.dateFrom = ui.dateTo = null; }
+    showMode(); render(); };
+  const setDates = () => { const ok = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v); if (!ok(df.value)) return; let a = df.value, b = ok(dt.value) ? dt.value : a; if (b < a) [a, b] = [b, a];
+    df.value = a; dt.value = b; ui.dateFrom = a; ui.dateTo = b; render(); };
+  df.onchange = setDates; dt.onchange = setDates; showMode();
 }
 
 function syncWsSelect() {

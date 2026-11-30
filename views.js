@@ -13,6 +13,21 @@ const today = () => F.dayKey(new Date());
 let deltaSuffix = 'vs last month';
 const ymNum = (s) => { const [y, m] = s.split('-').map(Number); return y * 12 + (m - 1); };
 const ymStr = (n) => `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
+/** Exact dates (from … to), counted day by day, compared with the same number of days before. */
+function dateCtx(fromD, toD) {
+  if (toD < fromD) [fromD, toD] = [toD, fromD];
+  const DAY = 864e5, t0 = Date.parse(fromD + 'T00:00:00Z'), t1 = Date.parse(toD + 'T00:00:00Z');
+  const n = Math.round((t1 - t0) / DAY) + 1, iso = (t) => new Date(t).toISOString().slice(0, 10);
+  const prev = { from: iso(t0 - n * DAY), to: iso(t0 - DAY) };
+  const [y, m] = toD.split('-').map(Number); const td = today();
+  const isCurrent = toD >= td && fromD <= td; const asOf = toD > td ? td : toD;
+  deltaSuffix = `vs previous ${n} day${n === 1 ? '' : 's'}`;
+  const fy = fromD.slice(0, 4), ty = toD.slice(0, 4);
+  const label = n === 1 ? date(fromD) : fy === ty ? `${dateShort(fromD)} – ${dateShort(toD)} ${ty}` : `${dateShort(fromD)} ${fy} – ${dateShort(toD)} ${ty}`;
+  return { y, m, from: fromD, to: toD, prev, ym: toD.slice(0, 7), prevYm: toD.slice(0, 7), isCurrent, asOf, prevAsOf: prev.to, label, n, days: true, periodWord: n === 1 ? 'on this day' : `in ${n} days` };
+}
+/** The period chosen at the top: exact dates, or one/several months. */
+const periodCtx = (u) => u.dateFrom && u.dateTo ? dateCtx(u.dateFrom, u.dateTo) : monthCtx(u.month, u.monthTo);
 /** One month, or several months added together (start month … end month). */
 function monthCtx(ym, ymTo = null) {
   let a = ymNum(ym), b = ymTo && /^\d{4}-\d{2}$/.test(ymTo) ? ymNum(ymTo) : a; if (b < a) [a, b] = [b, a];
@@ -113,7 +128,7 @@ function quickAdd(container) {
   if (state.ws !== 'all' && !isShared(state.ws)) quickWs = state.ws; else if (!quickWs || !ownWs().some((w) => w.id === quickWs)) quickWs = writeWs();
   const wsId = quickWs; const plist = partnersOf(wsId); const mine = ownWs();
   if (viewPartner && viewPartner !== 'none' && !plist.some((p) => p.id === viewPartner)) viewPartner = '';
-  const M = monthCtx(appUi.month, appUi.monthTo);
+  const M = periodCtx(appUi);
   container.innerHTML = `<form class="quick" id="qa">${icon('plus')}<input type="text" id="qaIn" maxlength="300" autocomplete="off" placeholder="5300 Facebook ads  ·  +8000 Daraz order for income" aria-label="Amount and what for"><button class="btn primary sm" type="submit" aria-label="Save">${icon('check')}</button></form>
     <div id="qaAsk"></div>
     <div id="qaOut" class="note" style="margin-top:6px;min-height:1.2em"></div>
@@ -185,7 +200,7 @@ function profileTotals(M) {
     </div>`;
 }
 function overview(page, u) {
-  const M = monthCtx(u.month, u.monthTo);
+  const M = periodCtx(u);
   const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
   const b = F.balances(V().opening, V().txs, V().invTxs, M.isCurrent ? null : M.asOf), pb = F.balances(V().opening, V().txs, V().invTxs, M.prevAsOf);
   const pf = M.isCurrent ? F.portfolio(V().invs, V().invTxs, V().prices) : F.portfolio(V().invs, V().invTxs, V().prices, M.asOf);
@@ -314,7 +329,7 @@ function txCSV(rows) {
 // ================= INCOME =================
 let incomeView = '12m';
 function income(page, u) {
-  const M = monthCtx(u.month, u.monthTo);
+  const M = periodCtx(u);
   const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
   const series = incomeView === 'year' ? F.monthlySeries(V().txs, M.y, 12, 12) : F.monthlySeries(V().txs, M.y, M.m, 12);
   const yearTotal = F.summarize(V().txs, state.catMap, `${M.y}-01-01`, `${M.y}-12-31`).income;
@@ -354,7 +369,7 @@ function income(page, u) {
 
 // ================= EXPENSES =================
 function expenses(page, u) {
-  const M = monthCtx(u.month, u.monthTo); const d = today();
+  const M = periodCtx(u); const d = today();
   const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
   const tday = F.summarize(V().txs, state.catMap, d, d), wk = F.weekRange(d), tw = F.summarize(V().txs, state.catMap, wk.from, wk.to);
   const prog = budgetRows(M.ym);
@@ -495,7 +510,7 @@ function invDetail(id) {
 // ================= BUDGETS =================
 let budgetScope = 'default';
 function budgets(page, u) {
-  const M = monthCtx(u.monthTo || u.month); // budgets are per month: the last month picked
+  const M = monthCtx(u.dateTo ? u.dateTo.slice(0, 7) : (u.monthTo || u.month)); // budgets are per month: the last month picked
   const prog = budgetRows(M.ym);
   const find = (kind, cat = null) => { const month = budgetScope === 'month' ? `${M.ym}-01` : null; return state.budgets.filter((b) => b.workspace_id === state.ws).find((b) => b.kind === kind && (b.category_id || null) === cat && (b.month ? String(b.month).slice(0, 10) : null) === month); };
   const val = (kind, cat) => { const b = find(kind, cat); return b ? Number(b.amount) : ''; };
