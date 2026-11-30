@@ -217,8 +217,8 @@ export function fxNote() {
   const info = ratesInfo(); const miss = curs.filter((c) => fxMissing.has(c));
   const today = info ? curs.filter((c) => c !== to).map((c) => `1 ${c} = ${num(1 * ((info.rates[to] || 0) / (info.rates[c] || 1)), 4)} ${to}`).join(' · ') : '';
   return `<div class="card no-print" style="padding:10px 14px;background:${miss.length ? 'var(--warn-soft)' : 'var(--brand-soft)'};border-color:transparent;box-shadow:none"><span class="small">`
-    + `Shown in <b>${esc(to)}</b>. Every entry is converted at the exchange rate of <b>its own day</b>, saved with the entry, so these totals never change when rates go up or down later. `
-    + `Converting a total by hand at today's rate${today ? ` (${today})` : ''} can give a different number; that difference is only the rate movement, not missing money.`
+    + `Shown in <b>${esc(to)}</b>, converted at today's exchange rate${today ? ` (${today})` : ''}${info ? `, updated ${date(info.updated)}` : ''}. `
+    + `The profile itself still records in its own currency${curs.length === 1 ? ` (${esc(curs[0])})` : 's'}; change that in Settings → Profiles.`
     + `${miss.length ? ` No rate found for ${esc(miss.join(', '))}.` : ''}</span></div>`;
 }
 const wsLabel = () => state.ws === 'all' ? 'All profiles' : wsName(state.ws) + (isShared(state.ws) ? ' (shared with you · view only)' : '');

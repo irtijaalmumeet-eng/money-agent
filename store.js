@@ -81,7 +81,6 @@ export async function loadAll() {
   state.loaded = true;
   emit();
   ownWs().forEach((w) => queueAlertCheck(w.id)); // catch limits crossed by recurring entries
-  backfillFx();
 }
 /** Give the value in EUR/USDT/BDT, at the rate of the entry's own day, to entries that don't have it yet. */
 let backfilling = false;
@@ -183,7 +182,6 @@ export function V(ws = state.ws, to = null) {
   const invWs = new Map(invs0.map((i) => [i.id, i.workspace_id]));
   const conv = (list, wsOf, fields) => !to ? list : list.map((x) => {
     const from = wsCurrency(wsOf(x)); if (from === to) return x;
-    if (x.fx && x.fx.c === from) { const fk = frozenRate(x.fx, from, to); if (fk != null) return { ...x, orig_currency: from, orig_amount: x.amount, amount: r2c(Number(x.amount) * fk), fx_day: x.fx.d }; }
     const k = rate(from, to); if (k == null) { fxMissing.add(from); return x; }
     const y = { ...x, orig_currency: from }; for (const fld of fields) if (x[fld] != null) { y['orig_' + fld] = x[fld]; y[fld] = fld === 'price' || fld === 'current_price' ? Number(x[fld]) * k : r2c(Number(x[fld]) * k); }
     return y;
@@ -212,7 +210,6 @@ export async function updateWorkspace(id, patch) {
   if (patch.name != null) { patch.name = String(patch.name).trim(); if (!patch.name) throw new Error('Name is required.');
     if (state.workspaces.some((w) => w.id !== id && w.name.toLowerCase() === patch.name.toLowerCase())) throw new Error('A profile with that name already exists.'); }
   check(await sb.from('workspaces').update(patch).eq('id', id)); await reload('workspaces');
-  if (patch.currency) backfillFx(); // entries are re-valued from the profile's new currency
 }
 export const partnerName = (id) => (state.partners.find((p) => p.id === id) || {}).name || '';
 export const partnersOf = (wsId) => state.partners.filter((p) => p.workspace_id === wsId).sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
@@ -304,19 +301,17 @@ export async function sendTestAlert(wsId) {
 
 export async function addTransactions(list) {
   const rows = list.map((t) => { const e = validateTx(t); if (e.length) throw new Error(e.join(' ')); return cleanTx(t); });
-  await withFx(rows);
   for (let i = 0; i < rows.length; i += 500) check(await sb.from('transactions').upsert(rows.slice(i, i + 500), { onConflict: 'user_id,external_id', ignoreDuplicates: true }).select('id'));
   await reload('transactions'); rows.forEach((r) => queueAlertCheck(r.workspace_id, r.occurred_at));
 }
 export async function insertTransactions(list) {
   const rows = list.map((t) => { const e = validateTx(t); if (e.length) throw new Error(e.join(' ')); return cleanTx(t); });
-  await withFx(rows);
   for (let i = 0; i < rows.length; i += 500) check(await sb.from('transactions').insert(rows.slice(i, i + 500)));
   await reload('transactions'); rows.forEach((r) => queueAlertCheck(r.workspace_id, r.occurred_at));
 }
 export async function updateTransaction(id, t) {
   const e = validateTx(t); if (e.length) throw new Error(e.join(' '));
-  const row = cleanTx(t); delete row.source; await withFx([row]);
+  const row = cleanTx(t); delete row.source;
   check(await sb.from('transactions').update(row).eq('id', id)); await reload('transactions'); queueAlertCheck(row.workspace_id, row.occurred_at);
 }
 export async function deleteTransaction(id) { check(await sb.from('transactions').delete().eq('id', id)); await reload('transactions'); }
