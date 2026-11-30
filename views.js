@@ -1,5 +1,5 @@
 // All dashboard pages. Every figure is computed by finance.js from the rows loaded in store.js.
-import { state, V, wsCurrency, displayCurrency, ratesInfo, fxMissing, updateWorkspace as updWs, ownWs, isShared, readOnly, wsName, writeWs, partnersOf, partnerName, addPartner, renamePartner, deletePartner, addWorkspace, updateWorkspace, deleteWorkspace, addMember, removeMember, insertTransactions, addTransactions, findCategory, addInvestment, updateInvestment, deleteInvestment, addInvestmentTx, deleteInvestmentTx, setInvestmentPrice,
+import { state, V, saveAlertSettings, sendTestAlert, wsCurrency, displayCurrency, ratesInfo, fxMissing, updateWorkspace as updWs, ownWs, isShared, readOnly, wsName, writeWs, partnersOf, partnerName, addPartner, renamePartner, deletePartner, addWorkspace, updateWorkspace, deleteWorkspace, addMember, removeMember, insertTransactions, addTransactions, findCategory, addInvestment, updateInvestment, deleteInvestment, addInvestmentTx, deleteInvestmentTx, setInvestmentPrice,
   setBudget, saveGoal, deleteGoal, saveRecurring, deleteRecurring, updateProfile, addCategory, renameCategory, deleteCategory, deleteSource,
   createImport, finishImport, undoImport, deleteAllMyData, updatePassword } from './store.js';
 import * as F from './finance.js';
@@ -468,6 +468,7 @@ function budgets(page, u) {
   const targets = [['income_target', 'Monthly income target'], ['spending_limit', 'Monthly spending limit'], ['savings_target', 'Savings target'], ['investment_target', 'Investment contribution target']];
   const canEdit = state.ws !== 'all' && !readOnly();
   page.innerHTML = `${head('Budgets', `${esc(wsLabel())} · ${esc(M.label)} — progress and warnings`)}
+    ${canEdit ? alertCard(state.ws) : ''}
     <div class="split even">
       <div class="card"><div class="card-head"><div><h2>Progress in ${esc(M.label)}</h2><p>Warnings at 80% of a limit</p></div></div>
         ${prog.length ? prog.sort((a, b) => (b.pct || 0) - (a.pct || 0)).map((r) => `<div class="bar-row"><span>${esc(budgetLabel(r))} ${r.status === 'over' ? '<span class="badge expense">Over budget</span>' : r.status === 'warning' ? '<span class="badge warn">Close to limit</span>' : r.status === 'reached' ? '<span class="badge ok">Reached</span>' : ''}${r.isMonthSpecific ? ' <span class="badge">This month only</span>' : ''}</span>
@@ -487,6 +488,7 @@ function budgets(page, u) {
     <div class="card"><div class="card-head"><div><h2>Financial goals</h2><p>Things you're saving towards</p></div><button class="btn sm no-ro" id="addG">${icon('plus')}Add goal</button></div>
       ${V().goals.length ? V().goals.map((g) => { const p = Math.min(100, g.saved_amount / g.target_amount * 100); const left = g.target_date ? Math.max(0, Math.ceil((F.parseDay(g.target_date) - F.parseDay(today())) / (30.44 * 86400000))) : null; const need = left ? (g.target_amount - g.saved_amount) / left : null;
         return `<div class="bar-row" data-g="${g.id}" style="cursor:pointer"><span><b>${esc(g.name)}</b>${state.ws === 'all' ? ` <span class="badge">${esc(wsName(g.workspace_id))}</span>` : ''} ${g.target_date ? `<span class="mute small">by ${date(g.target_date)}</span>` : ''}</span><span class="amt">${money(+g.saved_amount)} / ${money(+g.target_amount)}</span><div class="track"><i class="${p >= 100 ? 'reached' : ''}" style="width:${p.toFixed(1)}%"></i></div>${need > 0 ? `<span class="small mute" style="grid-column:1/-1">Save about ${money(need)} per month to reach it on time</span>` : ''}</div>`; }).join('') : empty('No goals yet', 'Add a goal like “Emergency fund €5.000”.')}</div>`;
+  if (canEdit) bindAlertCard(page, state.ws);
   if (canEdit) {
   page.querySelector('#scope').onclick = (e) => { const b = e.target.closest('button'); if (b) { budgetScope = b.dataset.s; render(); } };
   page.querySelector('#saveB').onclick = (e) => busy(e.currentTarget, async () => {
@@ -502,6 +504,30 @@ function budgets(page, u) {
   }
   page.querySelector('#addG').onclick = () => goalForm();
   page.querySelectorAll('[data-g]').forEach((el) => el.onclick = () => !readOnly() && goalForm(state.goals.find((g) => g.id === el.dataset.g)));
+}
+function alertCard(wsId) {
+  const s = state.alertSettings.find((x) => x.workspace_id === wsId) || { emails: [], warn_pct: 80, enabled: true };
+  const log = state.alertLog.filter((x) => x.workspace_id === wsId).slice(0, 8);
+  const lv = { warning: '⚠️ Warning', reached: '🚨 Limit reached', test: 'Test' };
+  return `<div class="card"><div class="card-head"><div><h2>Email alerts</h2><p>Get an email when ${esc(wsName(wsId))} is close to or over a monthly limit (spending limit or a category budget). Each alert is sent once per limit per month.</p></div></div>
+    <form id="alf" class="grid2">
+      <label class="field" style="grid-column:1/-1">Send alerts to (up to 5, separated by commas)<input type="text" name="emails" value="${esc((s.emails || []).join(', '))}" placeholder="you@example.com, partner@example.com" autocomplete="off"></label>
+      <label class="field">Warn me at<select name="warn_pct">${[70, 75, 80, 85, 90, 95].map((p) => `<option value="${p}" ${Number(s.warn_pct) === p ? 'selected' : ''}>${p}% of the limit</option>`).join('')}</select></label>
+      <label class="field" style="flex-direction:row;display:flex;align-items:center;gap:8px;color:var(--ink);margin-top:22px"><input type="checkbox" name="enabled" ${s.enabled ? 'checked' : ''} style="width:18px;height:18px"> Alerts on</label>
+      <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" id="alTest">Send a test email</button><button class="btn primary" type="submit">Save alerts</button></div>
+    </form>
+    ${!state.budgets.some((b) => b.workspace_id === wsId && (b.kind === 'spending_limit' || b.kind === 'category')) ? '<p class="note" style="margin:10px 0 0">Set a monthly spending limit or a category budget below — alerts are sent for those.</p>' : ''}
+    ${log.length ? `<h3 style="margin-top:14px">Recent alerts</h3><div class="stat-list">${log.map((a) => `<div class="stat"><span>${lv[a.level] || a.level} · ${esc(a.label || '')}${a.limit_amount ? ` · ${money(+a.spent, { currency: wsCurrency(wsId) })} of ${money(+a.limit_amount, { currency: wsCurrency(wsId) })}` : ''}<br><small class="mute">${date(a.created_at)} ${time(a.created_at)} → ${esc((a.emails || []).join(', '))}</small></span><span class="badge ${a.status === 'sent' ? 'ok' : a.status === 'failed' ? 'expense' : ''}" title="${esc(a.error || '')}">${a.status === 'sent' ? 'Sent' : a.status === 'failed' ? 'Not sent' : 'Sending'}</span></div>`).join('')}</div>
+      ${log.some((a) => a.status === 'failed') ? `<p class="note neg" style="margin:6px 0 0">${esc(log.find((a) => a.status === 'failed').error || 'Email could not be sent.')}</p>` : ''}` : ''}
+  </div>`;
+}
+function bindAlertCard(page, wsId) {
+  const f = page.querySelector('#alf'); if (!f) return;
+  f.onsubmit = (e) => { e.preventDefault(); busy(f.querySelector('[type=submit]'), () => saveAlertSettings(wsId, { emails: f.emails.value, warn_pct: f.warn_pct.value, enabled: f.enabled.checked })).then(() => toast('Email alerts saved')).catch(() => {}); };
+  page.querySelector('#alTest').onclick = (e) => busy(e.currentTarget, async () => {
+    await saveAlertSettings(wsId, { emails: f.emails.value, warn_pct: f.warn_pct.value, enabled: f.enabled.checked });
+    await sendTestAlert(wsId); toast('Test email sent — check the inbox (and spam folder)');
+  }).catch(() => {});
 }
 function goalForm(g = null) {
   modal({ title: g ? 'Edit goal' : 'New goal', body: `<form id="gf" class="grid2">${wsSelect(g?.workspace_id)}<label class="field">Name<input type="text" name="name" maxlength="100" value="${esc(g?.name || '')}" required></label>

@@ -11,7 +11,7 @@ export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
 });
 
 export const state = {
-  user: null, profile: null, loaded: false, workspaces: [], ws: 'all', members: [], partners: [],
+  user: null, profile: null, loaded: false, workspaces: [], ws: 'all', members: [], partners: [], alertSettings: [], alertLog: [],
   txs: [], cats: [], catMap: new Map(), sources: [], srcMap: new Map(),
   invs: [], invTxs: [], prices: [], budgets: [], goals: [], recurring: [], dataSources: [], imports: [],
 };
@@ -59,8 +59,8 @@ export async function loadAll() {
   state.user = user;
   if (!recurringChecked) { recurringChecked = true; try { await sb.rpc('process_recurring'); } catch (e) { console.warn('recurring', e); } }
   const ratesP = loadRates();
-  let [partners, members, workspaces, profile, cats, sources, txs, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports] = await Promise.all([
-    fetchAll('partners'), fetchAll('workspace_members'), fetchAll('workspaces', 'sort_order'),
+  let [alertSettings, alertLog, partners, members, workspaces, profile, cats, sources, txs, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports] = await Promise.all([
+    fetchAll('alert_settings', 'updated_at').catch(() => []), fetchAll('alert_log', 'created_at', false).catch(() => []), fetchAll('partners'), fetchAll('workspace_members'), fetchAll('workspaces', 'sort_order'),
     sb.from('profiles').select('*').eq('id', user.id).maybeSingle().then(check),
     fetchAll('categories', 'sort_order'), fetchAll('income_sources', 'name'),
     fetchAll('transactions', 'occurred_at', false), fetchAll('investments'), fetchAll('investment_transactions', 'occurred_at'),
@@ -70,7 +70,7 @@ export async function loadAll() {
   state.profile = profile || { id: user.id, currency: 'EUR', opening_balance: 0, opening_savings: 0, ai_model: 'claude-haiku-5-5' };
   if (!profile) { try { await sb.from('profiles').insert({ id: user.id }); } catch (e) { /* trigger normally creates it */ } }
   setCurrency(state.profile.currency);
-  state.workspaces = workspaces.sort((a, b) => (a.user_id === user.id ? 0 : 1) - (b.user_id === user.id ? 0 : 1) || a.sort_order - b.sort_order); state.members = members; state.partners = partners;
+  state.workspaces = workspaces.sort((a, b) => (a.user_id === user.id ? 0 : 1) - (b.user_id === user.id ? 0 : 1) || a.sort_order - b.sort_order); state.members = members; state.partners = partners; state.alertSettings = alertSettings; state.alertLog = alertLog;
   try { const saved = localStorage.getItem('mma-ws'); state.ws = saved && (saved === 'all' || workspaces.some((w) => w.id === saved)) ? saved : 'all'; } catch (e) { state.ws = 'all'; }
   const allCats = cats; cats = cats.filter((c) => c.user_id === user.id);
   Object.assign(state, { cats, sources, invs, invTxs, prices, budgets, goals, recurring, dataSources, imports });
@@ -80,6 +80,7 @@ export async function loadAll() {
   await ratesP;
   state.loaded = true;
   emit();
+  ownWs().forEach((w) => queueAlertCheck(w.id)); // catch limits crossed by recurring entries
 }
 /** Refresh exchange rates (hourly) and redraw. */
 export async function refreshRates() { await loadRates(true); emit(); }
@@ -91,6 +92,8 @@ async function reload(...tables) {
     categories: async () => { const all = await fetchAll('categories', 'sort_order'); state.cats = all.filter((c) => c.user_id === state.user.id); state.catMap = new Map(all.map((c) => [c.id, c])); },
     workspace_members: async () => { state.members = await fetchAll('workspace_members'); },
     partners: async () => { state.partners = await fetchAll('partners'); },
+    alert_settings: async () => { state.alertSettings = await fetchAll('alert_settings', 'updated_at'); },
+    alert_log: async () => { state.alertLog = await fetchAll('alert_log', 'created_at', false); },
     income_sources: async () => { state.sources = await fetchAll('income_sources', 'name'); state.srcMap = new Map(state.sources.map((s) => [s.id, s])); state.txs = state.txs.map(decorate); },
     investments: async () => { state.invs = await fetchAll('investments'); },
     investment_transactions: async () => { state.invTxs = await fetchAll('investment_transactions', 'occurred_at'); },
@@ -226,20 +229,58 @@ function cleanTx(t) {
 }
 
 // ---------------- Transactions ----------------
+// ---------------- Budget email alerts ----------------
+const alertListeners = new Set();
+export const onAlert = (fn) => alertListeners.add(fn);
+const pending = new Map(); let alertTimer = null;
+/** After any change, check the touched profile+month limits (debounced) and email alerts if needed. */
+export function queueAlertCheck(wsId, when = new Date()) {
+  if (!wsId || isShared(wsId)) return;
+  const s = state.alertSettings.find((x) => x.workspace_id === wsId); if (!s || !s.enabled || !(s.emails || []).length) return;
+  const d = new Date(when); pending.set(wsId + '|' + d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'), { wsId, y: d.getFullYear(), m: d.getMonth() });
+  clearTimeout(alertTimer); alertTimer = setTimeout(runAlertChecks, 1200);
+}
+async function runAlertChecks() {
+  const jobs = [...pending.values()]; pending.clear(); let any = false;
+  for (const j of jobs) {
+    const from = new Date(j.y, j.m, 1, 0, 0, 0), to = new Date(j.y, j.m + 1, 0, 23, 59, 59, 999);
+    try {
+      const { data, error } = await sb.functions.invoke('budget-alerts', { body: { workspace_id: j.wsId, month: `${j.y}-${String(j.m + 1).padStart(2, '0')}`, from: from.toISOString(), to: to.toISOString() } });
+      if (error) throw error;
+      if (data && data.sent && data.sent.length) { any = true; alertListeners.forEach((fn) => fn({ wsId: j.wsId, sent: data.sent, emails: data.emails })); }
+    } catch (e) { console.warn('alert check failed', e); }
+  }
+  if (any) await reload('alert_log');
+}
+export async function saveAlertSettings(wsId, { emails, warn_pct, enabled }) {
+  const list = [...new Set(String(emails || '').split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  const bad = list.filter((e) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)); if (bad.length) throw new Error('Not a valid email: ' + bad.join(', '));
+  if (list.length > 5) throw new Error('Up to 5 email addresses per profile.');
+  const row = { workspace_id: wsId, emails: list, warn_pct: Number(warn_pct) || 80, enabled: !!enabled, updated_at: new Date().toISOString() };
+  check(await sb.from('alert_settings').upsert(row, { onConflict: 'workspace_id' }));
+  await reload('alert_settings'); queueAlertCheck(wsId);
+}
+export async function sendTestAlert(wsId) {
+  const now = new Date(); const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const { data, error } = await sb.functions.invoke('budget-alerts', { body: { workspace_id: wsId, month: ym, from: now.toISOString(), to: now.toISOString(), test: true } });
+  if (error) { let msg = error.message; try { const j = await error.context.json(); if (j && j.error) msg = j.error; } catch (_) {} throw new Error(msg); }
+  await reload('alert_log'); return data;
+}
+
 export async function addTransactions(list) {
   const rows = list.map((t) => { const e = validateTx(t); if (e.length) throw new Error(e.join(' ')); return cleanTx(t); });
   for (let i = 0; i < rows.length; i += 500) check(await sb.from('transactions').upsert(rows.slice(i, i + 500), { onConflict: 'user_id,external_id', ignoreDuplicates: true }).select('id'));
-  await reload('transactions');
+  await reload('transactions'); rows.forEach((r) => queueAlertCheck(r.workspace_id, r.occurred_at));
 }
 export async function insertTransactions(list) {
   const rows = list.map((t) => { const e = validateTx(t); if (e.length) throw new Error(e.join(' ')); return cleanTx(t); });
   for (let i = 0; i < rows.length; i += 500) check(await sb.from('transactions').insert(rows.slice(i, i + 500)));
-  await reload('transactions');
+  await reload('transactions'); rows.forEach((r) => queueAlertCheck(r.workspace_id, r.occurred_at));
 }
 export async function updateTransaction(id, t) {
   const e = validateTx(t); if (e.length) throw new Error(e.join(' '));
   const row = cleanTx(t); delete row.source;
-  check(await sb.from('transactions').update(row).eq('id', id)); await reload('transactions');
+  check(await sb.from('transactions').update(row).eq('id', id)); await reload('transactions'); queueAlertCheck(row.workspace_id, row.occurred_at);
 }
 export async function deleteTransaction(id) { check(await sb.from('transactions').delete().eq('id', id)); await reload('transactions'); }
 export async function restoreTransaction(t) {
@@ -312,7 +353,7 @@ export async function setBudget({ kind, category_id = null, month = null, amount
   q = category_id ? q.eq('category_id', category_id) : q.is('category_id', null);
   q = month ? q.eq('month', month) : q.is('month', null);
   check(await q);
-  if (amount != null && amount !== '' && Number(amount) > 0) check(await sb.from('budgets').insert({ workspace_id, kind, category_id, month, amount: Math.round(Number(amount) * 100) / 100 }));
+  if (amount != null && amount !== '' && Number(amount) > 0) queueAlertCheck(workspace_id); check(await sb.from('budgets').insert({ workspace_id, kind, category_id, month, amount: Math.round(Number(amount) * 100) / 100 }));
   await reload('budgets');
 }
 export async function deleteBudget(id) { check(await sb.from('budgets').delete().eq('id', id)); await reload('budgets'); }

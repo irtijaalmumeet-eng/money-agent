@@ -1,4 +1,5 @@
 // App shell: authentication, sidebar navigation, routing, shared transaction form.
+import { onAlert } from './store.js';
 import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs, findCategory, partnersOf, partnerName, addPartner, wsCurrency, displayCurrency, updateWorkspace, refreshRates } from './store.js';
 import { setCurrency } from './fmt.js';
 import { ADMIN_EMAILS } from './config.js';
@@ -296,6 +297,7 @@ async function start() {
   shell(); route();
 }
 onChange(() => { if (ui.route !== 'assistant') render(); }); // the chat keeps its own state
+onAlert(({ wsId, sent, emails }) => { for (const a of sent) toast(a.ok ? `${a.level === 'reached' ? '🚨 Limit reached' : '⚠️ ' + a.pct + '% of limit'} · ${a.label} · ${wsName(wsId)} — email sent to ${(emails || []).join(', ')}` : `Alert for ${a.label} could not be emailed: ${a.error}`, { error: !a.ok, ms: 9000 }); });
 window.addEventListener('hashchange', route);
 
 sb.auth.onAuthStateChange((event) => {
