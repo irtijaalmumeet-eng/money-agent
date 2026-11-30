@@ -166,9 +166,9 @@ function profileTotals(M) {
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;margin-bottom:16px">
       ${rows.map((r) => { const c = r.cur !== to; const net = r.own.income - r.own.expenses, cnet = r.conv.income - r.conv.expenses;
         return `<div class="card" data-ws="${r.w.id}" style="cursor:pointer;margin:0;padding:14px 16px"><div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><span class="dot" style="background:${r.w.color || C.brand()}"></span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.w.name)}</b><span class="badge">${esc(r.cur)}</span></div>
-          ${line('Earnings', money(r.own.income, { currency: r.cur }), 'pos', r.cur, c ? money(r.conv.income, { currency: to }) : null)}
-          ${line('Expenses', money(r.own.expenses, { currency: r.cur }), 'neg', r.cur, c ? money(r.conv.expenses, { currency: to }) : null)}
-          ${line('Net profit', (net > 0 ? '+' : net < 0 ? '−' : '') + money(Math.abs(net), { currency: r.cur }), plCls(net), r.cur, c ? (cnet > 0 ? '+' : cnet < 0 ? '−' : '') + money(Math.abs(cnet), { currency: to }) : null)}
+          ${line('Earnings', money(r.own.income, { currency: r.cur }), 'pos')}
+          ${line('Expenses', money(r.own.expenses, { currency: r.cur }), 'neg')}
+          ${line('Net profit', (net > 0 ? '+' : net < 0 ? '−' : '') + money(Math.abs(net), { currency: r.cur }), plCls(net))}
         </div>`; }).join('')}
     </div>`;
 }
