@@ -133,7 +133,7 @@ function quickAdd(container) {
     <div id="qaAsk"></div>
     <div id="qaOut" class="note" style="margin-top:6px;min-height:1.2em"></div>
     ${state.ws === 'all' && mine.length > 1 ? `<div class="chips" id="qaW" style="margin-top:4px"><span class="note" style="align-self:center">Profile:</span>${mine.map((w) => `<button type="button" class="chip ${w.id === wsId ? 'on' : ''}" data-w="${w.id}">${esc(w.name)}</button>`).join('')}</div>` : ''}
-    ${plist.length ? `<div class="chips" id="qaP" style="margin-top:8px"><span class="note" style="align-self:center">Show expenses of:</span><button type="button" class="chip ${!viewPartner ? 'on' : ''}" data-v="">Everyone</button>${plist.map((p) => `<button type="button" class="chip ${viewPartner === p.id ? 'on' : ''}" data-v="${p.id}">${esc(p.name)}</button>`).join('')}<button type="button" class="chip ${viewPartner === 'none' ? 'on' : ''}" data-v="none">Business only</button></div>
+    ${plist.length ? `<div class="chips" id="qaP" style="margin-top:8px"><span class="note" style="align-self:center">Show expenses of:</span><button type="button" class="chip ${!viewPartner ? 'on' : ''}" data-v="">Everyone</button>${plist.map((p) => `<button type="button" class="chip ${viewPartner === p.id ? 'on' : ''}" data-v="${p.id}">${esc(p.name)}</button>`).join('')}<button type="button" class="chip ${viewPartner === 'none' ? 'on' : ''}" data-v="none">Business only</button><button type="button" class="chip no-ro" id="qaPEdit" title="Rename, add or remove partners">${icon('edit')} Edit partners</button></div>
       <div id="qaView"></div>` : ''}`;
   const f = container.querySelector('#qa'), out = container.querySelector('#qaOut'), ask = container.querySelector('#qaAsk');
   // --- partner view: their total and list for the selected month
@@ -143,12 +143,16 @@ function quickAdd(container) {
     const rows = V(wsId, displayCurrency()).txs.filter((t) => t.type === 'expense' && F.inRange(t, M.from, M.to) && (viewPartner === 'none' ? !t.partner_id : t.partner_id === viewPartner))
       .sort((x, y) => (x.occurred_at < y.occurred_at ? 1 : -1));
     const total = rows.reduce((a, t) => a + F.toCents(t.amount), 0) / 100; const name = viewPartner === 'none' ? 'Business (no partner)' : partnerName(viewPartner);
-    box.innerHTML = `<div class="card" style="margin-top:10px"><div class="card-head"><div><h2>${esc(name)} — ${esc(M.label)}</h2><p>${rows.length} expense${rows.length === 1 ? '' : 's'} · total <b class="neg">${money(total)}</b></p></div><button type="button" class="btn sm" id="qaAll">See all in Transactions</button></div>
+    box.innerHTML = `<div class="card" style="margin-top:10px"><div class="card-head"><div><h2>${esc(name)} — ${esc(M.label)}</h2><p>${rows.length} expense${rows.length === 1 ? '' : 's'} · total <b class="neg">${money(total)}</b></p></div><span class="row">${viewPartner !== 'none' ? `<button type="button" class="btn sm no-ro" id="qaRen">${icon('edit')}Rename</button>` : ''}<button type="button" class="btn sm" id="qaAll">See all in Transactions</button></span></div>
       ${rows.length ? txRows(rows.slice(0, 15), { group: false }) : `<p class="mute" style="margin:0">No expenses on ${esc(name)} in ${esc(M.label)}.</p>`}${rows.length > 15 ? '<p class="note">Showing the latest 15.</p>' : ''}</div>`;
+    const ren = box.querySelector('#qaRen');
+    if (ren) ren.onclick = () => { const p = state.partners.find((x) => x.id === viewPartner); if (!p) return;
+      textPrompt('Rename partner', 'Name', p.name, async (n) => { await renamePartner(p.id, n); toast(`Renamed to ${n}`); quickAdd(container); }); };
     box.querySelector('#qaAll').onclick = () => { Object.assign(txFilter, { from: M.from, to: M.to, type: 'expense', cat: '', pay: '', q: '', partner: viewPartner }); if (location.hash === '#transactions') render(); else location.hash = 'transactions'; };
   };
   drawView();
   container.querySelectorAll('#qaW [data-w]').forEach((b) => b.onclick = () => { quickWs = b.dataset.w; viewPartner = ''; const v = f.qaIn.value; quickAdd(container); const i = container.querySelector('#qaIn'); i.value = v; i.dispatchEvent(new Event('input')); i.focus(); });
+  const pe = container.querySelector('#qaPEdit'); if (pe) pe.onclick = () => partnersDialog(wsId);
   container.querySelectorAll('#qaP [data-v]').forEach((b) => b.onclick = () => { viewPartner = b.dataset.v; container.querySelectorAll('#qaP [data-v]').forEach((x) => x.classList.toggle('on', x === b)); drawView(); });
   const hint = () => { ask.innerHTML = ''; const q = parseQuick(f.qaIn.value); const c = q && q.description ? guessCategory(q.description, q.type) : null;
     const pn = q && q.type === 'expense' ? (detectPartner(q.description, wsId) || {}).name : '';
