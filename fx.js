@@ -2,7 +2,7 @@
 // Primary: ExchangeRate-API open endpoint (daily market rates, 160+ currencies incl. BDT).
 // Fallback: fawazahmed0 currency-api on jsDelivr (daily). Cached in this browser for 1 hour.
 const KEY = 'mma-fx-v1';
-const MAX_AGE = 60 * 60 * 1000;
+const MAX_AGE = 10 * 60 * 1000;
 let cache = null; // { rates: {EUR:1, USD:..}, updated: ISO, source: string, fetchedAt: ms }
 
 function readCache() { try { const c = JSON.parse(localStorage.getItem(KEY) || 'null'); if (c && c.rates) return c; } catch (e) {} return null; }

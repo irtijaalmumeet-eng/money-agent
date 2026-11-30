@@ -150,6 +150,28 @@ function quickAdd(container) {
 }
 
 // ================= OVERVIEW =================
+/** All profiles: one total at today's rate, then each profile on its own in its own currency. */
+function profileTotals(M) {
+  const to = displayCurrency(); const ws = ownWs(); if (!ws.length) return '';
+  const rows = ws.map((w) => {
+    const own = F.summarize(V(w.id, wsCurrency(w.id)).txs, state.catMap, M.from, M.to);
+    const conv = F.summarize(V(w.id, to).txs, state.catMap, M.from, M.to);
+    return { w, cur: wsCurrency(w.id), own, conv };
+  });
+  const T = rows.reduce((t, r) => ({ income: t.income + r.conv.income, expenses: t.expenses + r.conv.expenses }), { income: 0, expenses: 0 }); T.net = T.income - T.expenses;
+  const line = (label, v, cls, cur, conv) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;padding:3px 0"><span class="mute small">${label}</span><span class="amt ${cls}" style="text-align:right">${v}${conv != null ? `<small style="display:block;font-weight:500;color:var(--mute);font-size:11.5px">≈ ${conv}</small>` : ''}</span></div>`;
+  return `<div class="card"><div class="card-head"><div><h2>Total · all profiles · ${esc(M.label)}</h2><p>Everything added together in ${esc(to)} at today's exchange rate</p></div></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">${[['Earnings', money(T.income, { currency: to }), 'pos'], ['Expenses', money(T.expenses, { currency: to }), 'neg'], ['Net profit', signedMoney(T.net), plCls(T.net)]].map(([l, v, c]) => `<div style="background:var(--bg-soft, rgba(127,127,127,.08));border-radius:12px;padding:10px 12px;display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap"><span class="mute small">${l}</span><b class="amt ${c}" style="font-size:20px">${v}</b></div>`).join('')}</div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;margin-bottom:16px">
+      ${rows.map((r) => { const c = r.cur !== to; const net = r.own.income - r.own.expenses, cnet = r.conv.income - r.conv.expenses;
+        return `<div class="card" data-ws="${r.w.id}" style="cursor:pointer;margin:0;padding:14px 16px"><div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><span class="dot" style="background:${r.w.color || C.brand()}"></span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.w.name)}</b><span class="badge">${esc(r.cur)}</span></div>
+          ${line('Earnings', money(r.own.income, { currency: r.cur }), 'pos', r.cur, c ? money(r.conv.income, { currency: to }) : null)}
+          ${line('Expenses', money(r.own.expenses, { currency: r.cur }), 'neg', r.cur, c ? money(r.conv.expenses, { currency: to }) : null)}
+          ${line('Net profit', (net > 0 ? '+' : net < 0 ? '−' : '') + money(Math.abs(net), { currency: r.cur }), plCls(net), r.cur, c ? (cnet > 0 ? '+' : cnet < 0 ? '−' : '') + money(Math.abs(cnet), { currency: to }) : null)}
+        </div>`; }).join('')}
+    </div>`;
+}
 function overview(page, u) {
   const M = monthCtx(u.month);
   const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
@@ -162,6 +184,7 @@ function overview(page, u) {
   const hasAny = V().txs.length || V().invs.length;
   page.innerHTML = `${head(`${esc(wsLabel())} · ${M.label}`, M.isCurrent ? `Your money at a glance — ${dateLong(today())}` : `Figures for ${M.label}; balances as of ${date(M.to)}`)}
     ${fxNote()}
+    ${state.ws === 'all' ? profileTotals(M) : ''}
     <div id="qaBox" class="no-ro"></div>
     <div class="kpis">
       ${kpi({ label: 'Income this month', value: money(s.income), d: F.pctChange(s.income, ps.income), ic: 'income' })}
@@ -186,11 +209,6 @@ function overview(page, u) {
         <div class="mini" style="margin-top:14px"><div><span>Savings rate</span><b>${s.savingsRate == null ? '—' : plainPct(s.savingsRate)}</b></div><div><span>Avg. daily spend</span><b>${money(s.avgDailyExpense)}</b></div></div>
       </div>
     </div>
-    ${state.ws === 'all' && ownWs().length > 1 ? `<div class="card"><div class="card-head"><div><h2>Profiles in ${esc(M.label)}</h2><p>Click a profile to open it</p></div><a class="btn sm" href="#settings">Manage profiles</a></div>
-      <div class="table-wrap"><table class="t"><thead><tr><th>Profile</th><th>Currency</th><th class="r">Income</th><th class="r">Expenses</th><th class="r">Net profit</th><th class="r">Available balance</th></tr></thead><tbody>
-      ${ownWs().map((w) => { const d = V(w.id, displayCurrency()); const x = F.summarize(d.txs, state.catMap, M.from, M.to); const bb = F.balances(d.opening, d.txs, d.invTxs, M.isCurrent ? null : M.asOf);
-        return `<tr data-ws="${w.id}" style="cursor:pointer"><td><span class="dot" style="background:${w.color || C.brand()}"></span><b>${esc(w.name)}</b> <span class="badge">${w.kind === 'personal' ? 'Personal' : 'Business'}</span></td><td class="small">${esc(wsCurrency(w.id))}</td><td class="amt pos">${money(x.income)}</td><td class="amt neg">${money(x.expenses)}</td><td class="amt ${plCls(x.net)}">${signedMoney(x.net)}</td><td class="amt">${money(bb.available)}</td></tr>`; }).join('')}
-      </tbody></table></div></div>` : ''}
     <div class="card"><div class="card-head"><h2>Recent transactions</h2><a class="btn sm" href="#transactions">See all</a></div>
       ${recent.length ? txRows(recent, { group: false }) : empty('No transactions yet', 'Add one with the box at the top.')}</div>`;
   quickAdd(page.querySelector('#qaBox')); bindTxTable(page);
@@ -218,7 +236,7 @@ export function fxNote() {
   const today = info ? curs.filter((c) => c !== to).map((c) => `1 ${c} = ${num(1 * ((info.rates[to] || 0) / (info.rates[c] || 1)), 4)} ${to}`).join(' · ') : '';
   return `<div class="card no-print" style="padding:10px 14px;background:${miss.length ? 'var(--warn-soft)' : 'var(--brand-soft)'};border-color:transparent;box-shadow:none"><span class="small">`
     + `Shown in <b>${esc(to)}</b>, converted at today's exchange rate${today ? ` (${today})` : ''}${info ? `, updated ${date(info.updated)}` : ''}. `
-    + `The profile itself still records in its own currency${curs.length === 1 ? ` (${esc(curs[0])})` : 's'}; change that in Settings → Profiles.`
+    + `The profile itself still records in ${curs.length === 1 ? `its own currency (${esc(curs[0])})` : 'their own currencies'}; change that in Settings → Profiles.`
     + `${miss.length ? ` No rate found for ${esc(miss.join(', '))}.` : ''}</span></div>`;
 }
 const wsLabel = () => state.ws === 'all' ? 'All profiles' : wsName(state.ws) + (isShared(state.ws) ? ' (shared with you · view only)' : '');

@@ -97,7 +97,7 @@ function shell() {
       if (state.ws === 'all') { await updateProfile({ currency: c }); toast(`All profiles shown in ${c}, converted at today's exchange rate.`); }
       else { setViewCurrency(state.ws, c); toast(c === wsCurrency(state.ws) ? `${wsName(state.ws)} shown in its own currency (${c}).` : `${wsName(state.ws)} shown in ${c} at today's exchange rate. It still records in ${wsCurrency(state.ws)}.`); }
     } catch (e) { toastError(e); cur.value = getCurrency(); } };
-  setInterval(() => refreshRates().catch(() => {}), 60 * 60 * 1000);
+  setInterval(() => refreshRates().catch(() => {}), 10 * 60 * 1000);
   const m = root.querySelector('#month'); m.value = ui.month;
   m.onchange = () => { if (/^\d{4}-\d{2}$/.test(m.value)) { ui.month = m.value; render(); } };
 }
