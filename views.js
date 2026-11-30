@@ -10,17 +10,27 @@ import { ask, draftsFromProposal } from './ai.js';
 
 // ================= shared helpers =================
 const today = () => F.dayKey(new Date());
-function monthCtx(ym) {
-  const [y, m] = ym.split('-').map(Number); const { from, to } = F.monthRange(y, m);
-  const [py, pm] = F.prevMonth(y, m); const prev = F.monthRange(py, pm);
-  const isCurrent = ym === today().slice(0, 7);
+let deltaSuffix = 'vs last month';
+const ymNum = (s) => { const [y, m] = s.split('-').map(Number); return y * 12 + (m - 1); };
+const ymStr = (n) => `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
+/** One month, or several months added together (start month … end month). */
+function monthCtx(ym, ymTo = null) {
+  let a = ymNum(ym), b = ymTo && /^\d{4}-\d{2}$/.test(ymTo) ? ymNum(ymTo) : a; if (b < a) [a, b] = [b, a];
+  const n = b - a + 1; const start = ymStr(a), end = ymStr(b);
+  const [y, m] = end.split('-').map(Number);
+  const from = F.monthRange(...start.split('-').map(Number)).from, to = F.monthRange(y, m).to;
+  const prev = { from: F.monthRange(...ymStr(a - n).split('-').map(Number)).from, to: F.monthRange(...ymStr(a - 1).split('-').map(Number)).to };
+  const isCurrent = end === today().slice(0, 7);
   const asOf = isCurrent ? today() : to; const prevAsOf = prev.to;
-  return { y, m, from, to, prev, ym, prevYm: `${py}-${String(pm).padStart(2, '0')}`, isCurrent, asOf, prevAsOf, label: monthName(ym) };
+  const sy = start.slice(0, 4), ey = end.slice(0, 4);
+  const label = n === 1 ? monthName(end) : `${sy === ey ? monthName(start).replace(/\s*\d{4}$/, "") : monthName(start)} – ${monthName(end)}`;
+  deltaSuffix = n === 1 ? 'vs last month' : `vs previous ${n} months`;
+  return { y, m, from, to, prev, ym: end, prevYm: ymStr(b - 1), isCurrent, asOf, prevAsOf, label, n, periodWord: n === 1 ? 'this month' : `in ${n} months` };
 }
 const catName = (id) => (state.catMap.get(id) || {}).name || '';
 const catColor = (name, i) => { const c = state.cats.find((x) => x.name === name); return (c && c.color) || PALETTE[i % PALETTE.length]; };
 
-function delta(p, invert = false, suffix = 'vs last month') {
+function delta(p, invert = false, suffix = deltaSuffix) {
   if (p == null || !isFinite(p)) return `<span class="delta">No comparison yet</span>`;
   const good = invert ? p < 0 : p > 0; const cls = Math.abs(p) < 0.05 ? '' : good ? 'up' : 'down';
   return `<span class="delta ${cls}">${p > 0 ? '▲' : p < 0 ? '▼' : '•'} ${pct(p)} <span style="font-weight:500">${suffix}</span></span>`;
@@ -103,7 +113,7 @@ function quickAdd(container) {
   if (state.ws !== 'all' && !isShared(state.ws)) quickWs = state.ws; else if (!quickWs || !ownWs().some((w) => w.id === quickWs)) quickWs = writeWs();
   const wsId = quickWs; const plist = partnersOf(wsId); const mine = ownWs();
   if (viewPartner && viewPartner !== 'none' && !plist.some((p) => p.id === viewPartner)) viewPartner = '';
-  const M = monthCtx(appUi.month);
+  const M = monthCtx(appUi.month, appUi.monthTo);
   container.innerHTML = `<form class="quick" id="qa">${icon('plus')}<input type="text" id="qaIn" maxlength="300" autocomplete="off" placeholder="5300 Facebook ads  ·  +8000 Daraz order for income" aria-label="Amount and what for"><button class="btn primary sm" type="submit" aria-label="Save">${icon('check')}</button></form>
     <div id="qaAsk"></div>
     <div id="qaOut" class="note" style="margin-top:6px;min-height:1.2em"></div>
@@ -175,7 +185,7 @@ function profileTotals(M) {
     </div>`;
 }
 function overview(page, u) {
-  const M = monthCtx(u.month);
+  const M = monthCtx(u.month, u.monthTo);
   const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
   const b = F.balances(V().opening, V().txs, V().invTxs, M.isCurrent ? null : M.asOf), pb = F.balances(V().opening, V().txs, V().invTxs, M.prevAsOf);
   const pf = M.isCurrent ? F.portfolio(V().invs, V().invTxs, V().prices) : F.portfolio(V().invs, V().invTxs, V().prices, M.asOf);
@@ -189,9 +199,9 @@ function overview(page, u) {
     ${state.ws === 'all' ? profileTotals(M) : ''}
     <div id="qaBox" class="no-ro"></div>
     <div class="kpis">
-      ${kpi({ label: 'Income this month', value: money(s.income), d: F.pctChange(s.income, ps.income), ic: 'income' })}
-      ${kpi({ label: 'Expenses this month', value: money(s.expenses), d: F.pctChange(s.expenses, ps.expenses), invert: true, ic: 'expenses' })}
-      ${kpi({ label: 'Net profit this month', value: signedMoney(s.net), d: F.pctChange(s.net, ps.net), ic: 'profit', valueCls: plCls(s.net) })}
+      ${kpi({ label: `Income ${M.periodWord}`, value: money(s.income), d: F.pctChange(s.income, ps.income), ic: 'income' })}
+      ${kpi({ label: `Expenses ${M.periodWord}`, value: money(s.expenses), d: F.pctChange(s.expenses, ps.expenses), invert: true, ic: 'expenses' })}
+      ${kpi({ label: `Net profit ${M.periodWord}`, value: signedMoney(s.net), d: F.pctChange(s.net, ps.net), ic: 'profit', valueCls: plCls(s.net) })}
       ${kpi({ label: 'Total savings', value: money(b.savings), d: F.pctChange(b.savings, pb.savings), ic: 'piggy' })}
       ${kpi({ label: 'Investment value', value: pf.count ? money(pf.currentValue) : '—', d: prevHasVal ? F.pctChange(pf.currentValue, ppf.currentValue) : null, ic: 'investments', sub: pf.missingPrices ? `${pf.missingPrices} without a current price` : pf.count ? 'Prices entered manually' : 'No investments yet' })}
       ${kpi({ label: 'Investment profit / loss', value: pf.count && pf.count > pf.missingPrices ? signedMoney(pf.profitLoss) : '—', d: prevHasVal ? F.pctChange(pf.profitLoss, ppf.profitLoss) : null, ic: 'profit', valueCls: plCls(pf.profitLoss), sub: pf.roiPct != null ? `ROI ${pct(pf.roiPct)}` : '' })}
@@ -304,7 +314,7 @@ function txCSV(rows) {
 // ================= INCOME =================
 let incomeView = '12m';
 function income(page, u) {
-  const M = monthCtx(u.month);
+  const M = monthCtx(u.month, u.monthTo);
   const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
   const series = incomeView === 'year' ? F.monthlySeries(V().txs, M.y, 12, 12) : F.monthlySeries(V().txs, M.y, M.m, 12);
   const yearTotal = F.summarize(V().txs, state.catMap, `${M.y}-01-01`, `${M.y}-12-31`).income;
@@ -344,7 +354,7 @@ function income(page, u) {
 
 // ================= EXPENSES =================
 function expenses(page, u) {
-  const M = monthCtx(u.month); const d = today();
+  const M = monthCtx(u.month, u.monthTo); const d = today();
   const s = F.summarize(V().txs, state.catMap, M.from, M.to), ps = F.summarize(V().txs, state.catMap, M.prev.from, M.prev.to);
   const tday = F.summarize(V().txs, state.catMap, d, d), wk = F.weekRange(d), tw = F.summarize(V().txs, state.catMap, wk.from, wk.to);
   const prog = budgetRows(M.ym);
@@ -485,7 +495,7 @@ function invDetail(id) {
 // ================= BUDGETS =================
 let budgetScope = 'default';
 function budgets(page, u) {
-  const M = monthCtx(u.month);
+  const M = monthCtx(u.monthTo || u.month); // budgets are per month: the last month picked
   const prog = budgetRows(M.ym);
   const find = (kind, cat = null) => { const month = budgetScope === 'month' ? `${M.ym}-01` : null; return state.budgets.filter((b) => b.workspace_id === state.ws).find((b) => b.kind === kind && (b.category_id || null) === cat && (b.month ? String(b.month).slice(0, 10) : null) === month); };
   const val = (kind, cat) => { const b = find(kind, cat); return b ? Number(b.amount) : ''; };

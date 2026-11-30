@@ -77,7 +77,7 @@ function shell() {
         <label class="field" style="display:flex;align-items:center;gap:8px"><span class="small hide-sm">Profile</span><select id="wsSel" style="min-height:38px;width:auto;max-width:220px;font-weight:600"></select></label>
         <div class="grow"></div>
         <label class="field" style="display:flex;align-items:center;gap:8px" title="Currency"><span class="small hide-sm" id="curLbl">Currency</span><select id="curSel" style="min-height:38px;width:auto;max-width:120px;font-weight:600" aria-label="Currency"></select></label>
-        <label class="field" style="display:flex;align-items:center;gap:8px" id="monthWrap"><span class="small">Month</span><input type="month" id="month" style="min-height:38px;width:auto"></label>
+        <label class="field" style="display:flex;align-items:center;gap:8px" id="monthWrap"><span class="small">Month</span><input type="month" id="month" style="min-height:38px;width:auto"><span class="small">to</span><input type="month" id="monthTo" style="min-height:38px;width:auto" title="Pick a later month to add several months together"></label>
         <button class="icon-btn" id="theme" aria-label="Switch light/dark mode">${icon(theme() === 'dark' ? 'sun' : 'moon')}</button>
         <button class="btn primary no-ro" id="addTx">${icon('plus')}<span>Add</span></button>
       </header>
@@ -98,8 +98,10 @@ function shell() {
       else { setViewCurrency(state.ws, c); toast(c === wsCurrency(state.ws) ? `${wsName(state.ws)} shown in its own currency (${c}).` : `${wsName(state.ws)} shown in ${c} at today's exchange rate. It still records in ${wsCurrency(state.ws)}.`); }
     } catch (e) { toastError(e); cur.value = getCurrency(); } };
   setInterval(() => refreshRates().catch(() => {}), 10 * 60 * 1000);
-  const m = root.querySelector('#month'); m.value = ui.month;
-  m.onchange = () => { if (/^\d{4}-\d{2}$/.test(m.value)) { ui.month = m.value; render(); } };
+  const m = root.querySelector('#month'), mt = root.querySelector('#monthTo'); m.value = ui.month; mt.value = ui.monthTo || ui.month;
+  const setRange = () => { const ok = (v) => /^\d{4}-\d{2}$/.test(v); if (!ok(m.value)) return; let a = m.value, b = ok(mt.value) ? mt.value : a; if (b < a) [a, b] = [b, a];
+    m.value = a; mt.value = b; ui.month = a; ui.monthTo = b === a ? null : b; render(); };
+  m.onchange = () => { if (!ui.monthTo) mt.value = m.value; setRange(); }; mt.onchange = setRange;
 }
 
 function syncWsSelect() {
