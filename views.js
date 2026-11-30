@@ -216,7 +216,9 @@ export function fxNote() {
   if (curs.every((c) => c === to)) return '';
   const info = ratesInfo(); const miss = curs.filter((c) => fxMissing.has(c));
   return `<div class="card no-print" style="padding:10px 14px;background:${miss.length || !info ? 'var(--warn-soft)' : 'var(--brand-soft)'};border-color:transparent;box-shadow:none"><span class="small">${info
-    ? `All profiles converted to <b>${esc(to)}</b> at live exchange rates (${curs.filter((c) => c !== to).map((c) => `1 ${c} = ${num(1 * ((info.rates[to] || 0) / (info.rates[c] || 1)), 4)} ${to}`).join(' · ')}) · ${esc(info.source)}, updated ${date(info.updated)}.`
+    ? (['EUR', 'USDT', 'BDT'].includes(to)
+      ? `All profiles shown in <b>${esc(to)}</b>. Each entry uses the exchange rate of its own day, saved with it, so these totals don't change when rates move later. Today: ${curs.filter((c) => c !== to).map((c) => `1 ${c} = ${num(1 * ((info.rates[to] || 0) / (info.rates[c] || 1)), 4)} ${to}`).join(' · ')}.`
+      : `All profiles converted to <b>${esc(to)}</b> at today's rates (${curs.filter((c) => c !== to).map((c) => `1 ${c} = ${num(1 * ((info.rates[to] || 0) / (info.rates[c] || 1)), 4)} ${to}`).join(' · ')}) · ${esc(info.source)}, updated ${date(info.updated)}. Totals stay fixed only in EUR, USDT or BDT.`)
     : 'Exchange rates could not be loaded (no connection), so amounts from other currencies are not converted.'}${miss.length ? ` No rate found for ${esc(miss.join(', '))}.` : ''}</span></div>`;
 }
 const wsLabel = () => state.ws === 'all' ? 'All profiles' : wsName(state.ws) + (isShared(state.ws) ? ' (shared with you · view only)' : '');

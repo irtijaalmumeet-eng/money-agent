@@ -18,7 +18,7 @@ async function fromErApi() {
 async function fromJsdelivr() {
   const r = await withTimeout(fetch('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/eur.json'), 6000);
   const j = await r.json(); if (!j.eur) throw new Error('rates unavailable');
-  const rates = {}; for (const [k, v] of Object.entries(j.eur)) if (/^[a-z]{3}$/.test(k) && v > 0) rates[k.toUpperCase()] = v;
+  const rates = {}; for (const [k, v] of Object.entries(j.eur)) if (/^[a-z]{3,4}$/.test(k) && v > 0) rates[k.toUpperCase()] = v;
   return { rates, updated: new Date(j.date + 'T00:00:00Z').toISOString(), source: 'currency-api (jsDelivr)' };
 }
 
@@ -27,7 +27,7 @@ export async function loadRates(force = false) {
   const c = cache || readCache();
   if (!force && c && Date.now() - c.fetchedAt < MAX_AGE) { cache = c; return cache; }
   for (const src of [fromErApi, fromJsdelivr]) {
-    try { const x = await src(); x.rates.EUR = 1; cache = { ...x, fetchedAt: Date.now() }; writeCache(cache); return cache; } catch (e) { /* try next */ }
+    try { const x = await src(); x.rates.EUR = 1; if (!x.rates.USDT && x.rates.USD) x.rates.USDT = x.rates.USD; cache = { ...x, fetchedAt: Date.now() }; writeCache(cache); return cache; } catch (e) { /* try next */ }
   }
   cache = c || null; // fall back to an older copy if we have one
   return cache;
@@ -40,3 +40,41 @@ export function rate(from, to) {
   return a > 0 && b > 0 ? b / a : null;
 }
 export const ratesInfo = () => cache;
+
+// ---------- Rates of a given day (frozen into each entry) ----------
+// Every transaction keeps its value in these currencies at the rate of its own day,
+// so totals in them never move when the market moves later.
+export const FROZEN = ['EUR', 'USDT', 'BDT'];
+const dayMem = new Map();
+async function fetchDay(day) {
+  const urls = [`https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${day}/v1/currencies/eur.json`, `https://${day}.currency-api.pages.dev/v1/currencies/eur.json`];
+  for (const u of urls) {
+    try { const r = await withTimeout(fetch(u), 8000); if (!r.ok) continue; const j = await r.json(); if (!j.eur) continue;
+      const rates = { EUR: 1 }; for (const [k, v] of Object.entries(j.eur)) if (v > 0) rates[k.toUpperCase()] = v;
+      if (!rates.USDT && rates.USD) rates.USDT = rates.USD; return rates; } catch (e) { /* next */ }
+  }
+  return null;
+}
+/** EUR-based rates for a YYYY-MM-DD day. Today/future or unpublished days use the latest rates. */
+export async function ratesOn(day) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  if (day > todayStr) day = todayStr;
+  if (dayMem.has(day)) return dayMem.get(day);
+  const lsKey = 'mma-fxd-' + day;
+  try { const c = JSON.parse(localStorage.getItem(lsKey) || 'null'); if (c) { dayMem.set(day, c); return c; } } catch (e) {}
+  const p = (async () => {
+    let r = day < todayStr ? await fetchDay(day) : null;
+    const past = !!r;
+    if (!r) { const l = await loadRates(); r = l ? { ...l.rates } : null; if (r && !r.USDT && r.USD) r.USDT = r.USD; }
+    if (r && past) { const slim = {}; for (const c of FROZEN) if (r[c]) slim[c] = r[c]; try { localStorage.setItem(lsKey, JSON.stringify(slim)); } catch (e) {} }
+    return r;
+  })();
+  dayMem.set(day, p); const r = await p; if (!r) dayMem.delete(day); else dayMem.set(day, r); return r;
+}
+/** Amount (in `from`) expressed in EUR, USDT and BDT using the rates of `day`. null if rates are unknown. */
+export async function snapshot(amount, from, day) {
+  const r = await ratesOn(day); if (!r || !r[from]) return null;
+  const out = { d: day };
+  for (const c of FROZEN) { if (!r[c]) return null; out[c] = Math.round(Number(amount) * (r[c] / r[from]) * 100) / 100; }
+  return out;
+}

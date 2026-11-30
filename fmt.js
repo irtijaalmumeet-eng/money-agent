@@ -6,7 +6,7 @@ export function setCurrency(c) { currency = c || 'EUR'; }
 export function getCurrency() { return currency; }
 /** Currencies offered in the selector (ISO 4217). Amounts are shown in the chosen currency; they are not converted. */
 export const CURRENCIES = [
-  ['EUR', 'Euro'], ['USD', 'US dollar'], ['GBP', 'British pound'], ['CHF', 'Swiss franc'], ['BDT', 'Bangladeshi taka'], ['INR', 'Indian rupee'],
+  ['EUR', 'Euro'], ['USDT', 'Tether (USDT)'], ['USD', 'US dollar'], ['GBP', 'British pound'], ['CHF', 'Swiss franc'], ['BDT', 'Bangladeshi taka'], ['INR', 'Indian rupee'],
   ['PKR', 'Pakistani rupee'], ['AED', 'UAE dirham'], ['SAR', 'Saudi riyal'], ['QAR', 'Qatari riyal'], ['KWD', 'Kuwaiti dinar'], ['TRY', 'Turkish lira'],
   ['CAD', 'Canadian dollar'], ['AUD', 'Australian dollar'], ['JPY', 'Japanese yen'], ['CNY', 'Chinese yuan'], ['SGD', 'Singapore dollar'], ['MYR', 'Malaysian ringgit'],
   ['NGN', 'Nigerian naira'], ['ZAR', 'South African rand'], ['SEK', 'Swedish krona'], ['NOK', 'Norwegian krone'], ['DKK', 'Danish krone'], ['PLN', 'Polish złoty'], ['RON', 'Romanian leu'],
@@ -19,6 +19,7 @@ const nf = new Map();
 function numFmt(opts) { opts = { useGrouping: 'always', ...opts }; const k = JSON.stringify(opts); if (!nf.has(k)) nf.set(k, new Intl.NumberFormat(LOCALE, opts)); return nf.get(k); }
 
 export const money = (v, opts = {}) => v == null || isNaN(v) ? '—'
+  : (opts.currency || currency) === 'USDT' ? numFmt({ minimumFractionDigits: opts.short ? 0 : 2, maximumFractionDigits: opts.short ? 0 : 2 }).format(v) + ' USDT'
   : numFmt({ style: 'currency', currency: opts.currency || currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: opts.short ? 0 : 2, maximumFractionDigits: opts.short ? 0 : 2 }).format(v);
 export const signedMoney = (v) => v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + money(Math.abs(v));
 export const num = (v, d = 2) => v == null || isNaN(v) ? '—' : numFmt({ maximumFractionDigits: d }).format(v);
