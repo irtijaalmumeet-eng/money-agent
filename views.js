@@ -158,17 +158,19 @@ function profileTotals(M) {
     const conv = F.summarize(V(w.id, to).txs, state.catMap, M.from, M.to);
     return { w, cur: wsCurrency(w.id), own, conv };
   });
-  const T = rows.reduce((t, r) => ({ income: t.income + r.conv.income, expenses: t.expenses + r.conv.expenses }), { income: 0, expenses: 0 }); T.net = T.income - T.expenses;
+  const T = rows.filter((r) => r.w.in_total !== false).reduce((t, r) => ({ income: t.income + r.conv.income, expenses: t.expenses + r.conv.expenses }), { income: 0, expenses: 0 }); T.net = T.income - T.expenses;
   const line = (label, v, cls, cur, conv) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;padding:3px 0"><span class="mute small">${label}</span><span class="amt ${cls}" style="text-align:right">${v}${conv != null ? `<small style="display:block;font-weight:500;color:var(--mute);font-size:11.5px">≈ ${conv}</small>` : ''}</span></div>`;
   return `<div class="card"><div class="card-head"><div><h2>Total · all profiles · ${esc(M.label)}</h2><p>Everything added together in ${esc(to)} at today's exchange rate</p></div></div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">${[['Earnings', money(T.income, { currency: to }), 'pos'], ['Expenses', money(T.expenses, { currency: to }), 'neg'], ['Net profit', signedMoney(T.net), plCls(T.net)]].map(([l, v, c]) => `<div style="background:var(--bg-soft, rgba(127,127,127,.08));border-radius:12px;padding:10px 12px;display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap"><span class="mute small">${l}</span><b class="amt ${c}" style="font-size:20px">${v}</b></div>`).join('')}</div>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;margin-bottom:16px">
       ${rows.map((r) => { const c = r.cur !== to; const net = r.own.income - r.own.expenses, cnet = r.conv.income - r.conv.expenses;
-        return `<div class="card" data-ws="${r.w.id}" style="cursor:pointer;margin:0;padding:14px 16px"><div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><span class="dot" style="background:${r.w.color || C.brand()}"></span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.w.name)}</b><span class="badge">${esc(r.cur)}</span></div>
+        const inT = r.w.in_total !== false;
+        return `<div class="card" data-ws="${r.w.id}" style="cursor:pointer;margin:0;padding:14px 16px;${inT ? '' : 'opacity:.6;border-style:dashed'}"><div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><span class="dot" style="background:${r.w.color || C.brand()}"></span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.w.name)}</b><span class="badge">${esc(r.cur)}</span></div>
           ${line('Earnings', money(r.own.income, { currency: r.cur }), 'pos')}
           ${line('Expenses', money(r.own.expenses, { currency: r.cur }), 'neg')}
           ${line('Net profit', (net > 0 ? '+' : net < 0 ? '−' : '') + money(Math.abs(net), { currency: r.cur }), plCls(net))}
+          <label class="small" data-intotal="${r.w.id}" style="display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line, rgba(127,127,127,.2));cursor:pointer"><input type="checkbox" ${inT ? 'checked' : ''} style="width:18px;height:18px;margin:0"><span>${inT ? 'Counted in total' : '<b>Not counted</b> in total'}</span></label>
         </div>`; }).join('')}
     </div>`;
 }
@@ -212,7 +214,9 @@ function overview(page, u) {
     <div class="card"><div class="card-head"><h2>Recent transactions</h2><a class="btn sm" href="#transactions">See all</a></div>
       ${recent.length ? txRows(recent, { group: false }) : empty('No transactions yet', 'Add one with the box at the top.')}</div>`;
   quickAdd(page.querySelector('#qaBox')); bindTxTable(page);
-  page.querySelectorAll('[data-ws]').forEach((tr) => tr.onclick = () => appUi.switchWs(tr.dataset.ws));
+  page.querySelectorAll('[data-ws]').forEach((tr) => tr.onclick = (e) => { if (e.target.closest('[data-intotal]')) return; appUi.switchWs(tr.dataset.ws); });
+  page.querySelectorAll('[data-intotal] input').forEach((cb) => cb.onchange = async () => { const id = cb.closest('[data-intotal]').dataset.intotal; cb.disabled = true;
+    try { await updateWorkspace(id, { in_total: cb.checked }); toast(cb.checked ? `${wsName(id)} is counted in the total again.` : `${wsName(id)} is no longer counted in the total.`); } catch (e) { cb.checked = !cb.checked; cb.disabled = false; toastError(e); } });
   const ser = F.monthlySeries(V().txs, M.y, M.m, 12);
   chart('c12', { type: 'bar', data: { labels: ser.map((x) => monthShort(x.month)), datasets: [
     { label: 'Income', data: ser.map((x) => x.income), backgroundColor: C.pos(), borderRadius: 6, maxBarThickness: 22 },
@@ -720,13 +724,14 @@ function wsForm(w = null) {
       <label class="field">Currency<select name="currency">${CURRENCIES.map(([c, n]) => `<option value="${c}" ${(w?.currency || displayCurrency()) === c ? 'selected' : ''}>${c} · ${esc(n)}</option>`).join('')}</select></label>
       <label class="field">Type<select name="kind"><option value="business" ${w?.kind !== 'personal' ? 'selected' : ''}>Business</option><option value="personal" ${w?.kind === 'personal' ? 'selected' : ''}>Personal</option></select></label>
       <label class="field">Opening balance (${(w ? currencySymbol(wsCurrency(w.id)) : 'profile currency')})<input type="number" name="opening_balance" step="0.01" value="${w ? +w.opening_balance : 0}"></label>
-      <label class="field">Opening savings (${(w ? currencySymbol(wsCurrency(w.id)) : 'profile currency')})<input type="number" name="opening_savings" step="0.01" min="0" value="${w ? +w.opening_savings : 0}"></label></form>`,
+      <label class="field">Opening savings (${(w ? currencySymbol(wsCurrency(w.id)) : 'profile currency')})<input type="number" name="opening_savings" step="0.01" min="0" value="${w ? +w.opening_savings : 0}"></label>
+      <label style="grid-column:1/-1;display:flex;gap:10px;align-items:center;cursor:pointer"><input type="checkbox" name="in_total" ${w?.in_total === false ? '' : 'checked'} style="width:18px;height:18px;margin:0"><span>Count this profile in the “All my profiles” total<br><span class="note">Switch off if it repeats money already in another profile, so it isn't counted twice.</span></span></label></form>`,
     foot: `${w ? `<button class="btn danger left" id="dw">${icon('trash')}Delete profile</button>` : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="sw">Save</button>`,
     onMount: (ov, close) => {
       ov.querySelector('#sw').onclick = (e) => busy(e.currentTarget, async () => { const v = Object.fromEntries(new FormData(ov.querySelector('#wf')).entries());
         if (!isFinite(+v.opening_balance) || !isFinite(+v.opening_savings)) throw new Error('Opening amounts must be numbers.');
-        const patch = { name: v.name, kind: v.kind, currency: v.currency, opening_balance: +v.opening_balance || 0, opening_savings: +v.opening_savings || 0 };
-        if (w) await updateWorkspace(w.id, patch); else { const n = await addWorkspace(v.name, v.kind); await updateWorkspace(n.id, { currency: patch.currency, opening_balance: patch.opening_balance, opening_savings: patch.opening_savings }); }
+        const patch = { name: v.name, kind: v.kind, currency: v.currency, opening_balance: +v.opening_balance || 0, opening_savings: +v.opening_savings || 0, in_total: !!v.in_total };
+        if (w) await updateWorkspace(w.id, patch); else { const n = await addWorkspace(v.name, v.kind); await updateWorkspace(n.id, { currency: patch.currency, opening_balance: patch.opening_balance, opening_savings: patch.opening_savings, in_total: patch.in_total }); }
         close(); toast(w ? 'Profile updated' : 'Profile added'); }).catch(() => {});
       if (w) ov.querySelector('#dw').onclick = async () => { close(); const d = V(w.id);
         if (await confirmDialog(`Delete “${w.name}”?`, `This permanently deletes the profile and everything in it: ${d.txs.length} transactions, ${d.invs.length} investments, budgets, goals and recurring items. Partners lose access. This cannot be undone.`, 'Delete profile')) {

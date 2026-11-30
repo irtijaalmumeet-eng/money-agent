@@ -138,6 +138,8 @@ async function reload(...tables) {
 // ---------------- Profiles (workspaces) ----------------
 export function setWs(id, notify = true) { state.ws = id; try { localStorage.setItem('mma-ws', id); } catch (e) {} if (notify) emit(); else version++; }
 export const ownWs = () => state.workspaces.filter((w) => w.user_id === state.user?.id);
+/** Your profiles that count in the "All my profiles" totals (each profile can be switched off). */
+export const totalWs = () => ownWs().filter((w) => w.in_total !== false);
 export const isShared = (id) => { const w = state.workspaces.find((x) => x.id === id); return !!w && w.user_id !== state.user?.id; };
 /** True when the selected profile was shared with me read-only. */
 export const readOnly = () => state.ws !== 'all' && isShared(state.ws);
@@ -175,10 +177,10 @@ export function V(ws = state.ws, to = null) {
   const key = version + ':' + ws + ':' + (to || '');
   if (vcache.has(key)) return vcache.get(key);
   if (vcache.size > 40) vcache.clear();
-  const own = new Set(ownWs().map((w) => w.id));
+  const own = new Set(totalWs().map((w) => w.id));
   const f = ws === 'all' ? (x) => own.has(x.workspace_id) : (x) => x.workspace_id === ws;
   const invs0 = state.invs.filter(f); const ids = new Set(invs0.map((i) => i.id));
-  const wss = ws === 'all' ? ownWs() : state.workspaces.filter((w) => w.id === ws);
+  const wss = ws === 'all' ? totalWs() : state.workspaces.filter((w) => w.id === ws);
   const invWs = new Map(invs0.map((i) => [i.id, i.workspace_id]));
   const conv = (list, wsOf, fields) => !to ? list : list.map((x) => {
     const from = wsCurrency(wsOf(x)); if (from === to) return x;
