@@ -1,5 +1,5 @@
 // App shell: authentication, sidebar navigation, routing, shared transaction form.
-import { onAlert } from './store.js';
+import { onAlert, setViewCurrency } from './store.js';
 import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs, findCategory, partnersOf, partnerName, addPartner, wsCurrency, displayCurrency, updateWorkspace, refreshRates } from './store.js';
 import { setCurrency } from './fmt.js';
 import { ADMIN_EMAILS } from './config.js';
@@ -95,7 +95,7 @@ function shell() {
   cur.value = getCurrency();
   cur.onchange = async () => { const c = cur.value; try {
       if (state.ws === 'all') { await updateProfile({ currency: c }); toast(`All profiles are now shown in ${c}, converted at live exchange rates.`); }
-      else { await updateWorkspace(state.ws, { currency: c }); toast(`${wsName(state.ws)} now uses ${c}. Its amounts are recorded in ${c}.`); }
+      else { setViewCurrency(state.ws, c); toast(c === wsCurrency(state.ws) ? `${wsName(state.ws)} shown in its own currency (${c}).` : `${wsName(state.ws)} shown in ${c}. Every entry uses the rate of its own day, so totals never change later.`); }
     } catch (e) { toastError(e); cur.value = getCurrency(); } };
   setInterval(() => refreshRates().catch(() => {}), 60 * 60 * 1000);
   const m = root.querySelector('#month'); m.value = ui.month;
@@ -115,7 +115,7 @@ export function render() {
   let r = VIEWS[ui.route] ? ui.route : 'overview';
   if (r === 'assistant' && !isAdmin()) r = 'overview';
   document.body.classList.toggle('ro', readOnly());
-  syncWsSelect(); { const cs = document.getElementById("curSel"); if (cs) { cs.value = getCurrency(); cs.disabled = readOnly(); cs.title = state.ws === 'all' ? 'Show all profiles converted into this currency' : 'Currency of this profile'; } const cl = document.getElementById('curLbl'); if (cl) cl.textContent = state.ws === 'all' ? 'Show in' : 'Currency'; }
+  syncWsSelect(); { const cs = document.getElementById("curSel"); if (cs) { cs.value = getCurrency(); cs.disabled = false; cs.title = 'Show amounts in this currency (each entry at the rate of its own day)'; } const cl = document.getElementById('curLbl'); if (cl) cl.textContent = 'Show in'; }
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.r === r));
   document.getElementById('monthWrap').hidden = !['overview', 'income', 'expenses', 'budgets'].includes(r);
   document.title = `${NAV.find((n) => n[0] === r)[1]} · My Money Agent`;

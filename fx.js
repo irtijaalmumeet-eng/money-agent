@@ -44,7 +44,8 @@ export const ratesInfo = () => cache;
 // ---------- Rates of a given day (frozen into each entry) ----------
 // Every transaction keeps its value in these currencies at the rate of its own day,
 // so totals in them never move when the market moves later.
-export const FROZEN = ['EUR', 'USDT', 'BDT'];
+import { CURRENCIES } from './fmt.js';
+export const FROZEN = CURRENCIES.map(([c]) => c);
 const dayMem = new Map();
 async function fetchDay(day) {
   const urls = [`https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${day}/v1/currencies/eur.json`, `https://${day}.currency-api.pages.dev/v1/currencies/eur.json`];
@@ -60,7 +61,7 @@ export async function ratesOn(day) {
   const todayStr = new Date().toISOString().slice(0, 10);
   if (day > todayStr) day = todayStr;
   if (dayMem.has(day)) return dayMem.get(day);
-  const lsKey = 'mma-fxd-' + day;
+  const lsKey = 'mma-fxd2-' + day;
   try { const c = JSON.parse(localStorage.getItem(lsKey) || 'null'); if (c) { dayMem.set(day, c); return c; } } catch (e) {}
   const p = (async () => {
     let r = day < todayStr ? await fetchDay(day) : null;
@@ -71,10 +72,16 @@ export async function ratesOn(day) {
   })();
   dayMem.set(day, p); const r = await p; if (!r) dayMem.delete(day); else dayMem.set(day, r); return r;
 }
-/** Amount (in `from`) expressed in EUR, USDT and BDT using the rates of `day`. null if rates are unknown. */
+/** The rates of `day` (EUR-based, every currency in the list), saved inside the entry forever. null if unknown. */
 export async function snapshot(amount, from, day) {
   const r = await ratesOn(day); if (!r || !r[from]) return null;
-  const out = { d: day };
-  for (const c of FROZEN) { if (!r[c]) return null; out[c] = Math.round(Number(amount) * (r[c] / r[from]) * 100) / 100; }
-  return out;
+  const rates = {}; for (const c of FROZEN) if (r[c] > 0) rates[c] = r[c];
+  rates[from] = r[from];
+  return { d: day, r: rates };
+}
+/** Convert with the rates saved in an entry. null if that currency wasn't saved. */
+export function frozenRate(fx, from, to) {
+  if (from === to) return 1;
+  const r = fx && fx.r; if (!r || !(r[from] > 0) || !(r[to] > 0)) return null;
+  return r[to] / r[from];
 }

@@ -3,7 +3,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { setCurrency } from './fmt.js';
-import { loadRates, rate, snapshot, FROZEN } from './fx.js';
+import { loadRates, rate, snapshot, frozenRate } from './fx.js';
 export { ratesInfo } from './fx.js';
 
 export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
@@ -89,7 +89,7 @@ async function backfillFx() {
   if (backfilling) return; backfilling = true;
   try {
     const own = new Set(ownWs().map((w) => w.id));
-    const todo = state.txs.filter((t) => own.has(t.workspace_id) && (!t.fx || t.fx.c !== wsCurrency(t.workspace_id)));
+    const todo = state.txs.filter((t) => own.has(t.workspace_id) && (!t.fx || !t.fx.r || t.fx.c !== wsCurrency(t.workspace_id)));
     if (!todo.length) return;
     let done = 0;
     for (let i = 0; i < todo.length; i += 6) {
@@ -154,7 +154,13 @@ export function findWs(name) {
 // ---------------- Currencies ----------------
 export const wsCurrency = (id) => (state.workspaces.find((w) => w.id === id) || {}).currency || state.profile?.currency || 'EUR';
 /** Currency the screen is shown in: the selected profile's own currency, or the chosen currency for "All my profiles". */
-export const displayCurrency = (ws = state.ws) => ws === 'all' ? (state.profile?.currency || 'EUR') : wsCurrency(ws);
+export const displayCurrency = (ws = state.ws) => ws === 'all' ? (state.profile?.currency || 'EUR') : (viewCur()[ws] || wsCurrency(ws));
+/** "Show in" choice for a single profile (this device only). Never changes what the profile records in. */
+const viewCur = () => { try { return JSON.parse(localStorage.getItem('mma-view-cur') || '{}'); } catch (e) { return {}; } };
+export function setViewCurrency(ws, c) {
+  const m = viewCur(); if (!c || c === wsCurrency(ws)) delete m[ws]; else m[ws] = c;
+  try { localStorage.setItem('mma-view-cur', JSON.stringify(m)); } catch (e) {} emit();
+}
 /** Currencies that could not be converted because no exchange rate is available. */
 export const fxMissing = new Set();
 const r2c = (v) => v == null ? v : Math.round(Number(v) * 100) / 100;
@@ -166,6 +172,7 @@ const vcache = new Map();
  */
 export function V(ws = state.ws, to = null) {
   if (ws === 'all' && !to) to = displayCurrency('all');
+  if (ws !== 'all' && !to && displayCurrency(ws) !== wsCurrency(ws)) to = displayCurrency(ws);
   const key = version + ':' + ws + ':' + (to || '');
   if (vcache.has(key)) return vcache.get(key);
   if (vcache.size > 40) vcache.clear();
@@ -176,7 +183,7 @@ export function V(ws = state.ws, to = null) {
   const invWs = new Map(invs0.map((i) => [i.id, i.workspace_id]));
   const conv = (list, wsOf, fields) => !to ? list : list.map((x) => {
     const from = wsCurrency(wsOf(x)); if (from === to) return x;
-    if (fields.length === 1 && fields[0] === 'amount' && x.fx && x.fx[to] != null && x.fx.c === from) return { ...x, orig_currency: from, orig_amount: x.amount, amount: Number(x.fx[to]), fx_day: x.fx.d };
+    if (x.fx && x.fx.c === from) { const fk = frozenRate(x.fx, from, to); if (fk != null) return { ...x, orig_currency: from, orig_amount: x.amount, amount: r2c(Number(x.amount) * fk), fx_day: x.fx.d }; }
     const k = rate(from, to); if (k == null) { fxMissing.add(from); return x; }
     const y = { ...x, orig_currency: from }; for (const fld of fields) if (x[fld] != null) { y['orig_' + fld] = x[fld]; y[fld] = fld === 'price' || fld === 'current_price' ? Number(x[fld]) * k : r2c(Number(x[fld]) * k); }
     return y;
