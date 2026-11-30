@@ -156,7 +156,7 @@ function quickAdd(container) {
   container.querySelectorAll('#qaP [data-v]').forEach((b) => b.onclick = () => { viewPartner = b.dataset.v; container.querySelectorAll('#qaP [data-v]').forEach((x) => x.classList.toggle('on', x === b)); drawView(); });
   const hint = () => { ask.innerHTML = ''; const q = parseQuick(f.qaIn.value); const c = q && q.description ? guessCategory(q.description, q.type) : null;
     const pn = q && q.type === 'expense' ? (detectPartner(q.description, wsId) || {}).name : '';
-    out.textContent = !f.qaIn.value.trim() ? '' : q && q.description ? `${q.type === 'income' ? 'Income' : 'Expense'} ${money(q.amount, { currency: wsCurrency(wsId) })} · ${q.description}${c ? ' · ' + c.name : ''}${pn ? ' · on ' + pn : ''} · ${wsName(wsId)}${q.type === 'expense' && plist.length && !pn ? ' — press Enter, then choose whose expense' : ''}` : 'Type the amount, then what it was for.'; };
+    out.textContent = !f.qaIn.value.trim() ? '' : q && q.description ? `${q.type === 'income' ? 'Income' : 'Expense'} ${money(q.amount, { currency: displayCurrency() })}${displayCurrency() !== wsCurrency(wsId) ? ' (saved in ' + wsCurrency(wsId) + ')' : ''} · ${q.description}${c ? ' · ' + c.name : ''}${pn ? ' · on ' + pn : ''} · ${wsName(wsId)}${q.type === 'expense' && plist.length && !pn ? ' — press Enter, then choose whose expense' : ''}` : 'Type the amount, then what it was for.'; };
   f.qaIn.oninput = hint;
   const save = async (text, partner) => {
     try { await quickSave(text, partner, wsId); f.qaIn.value = ''; out.textContent = ''; ask.innerHTML = ''; const el = document.getElementById('qaIn'); if (el) el.focus(); }
@@ -168,7 +168,7 @@ function quickAdd(container) {
     // Expense in a profile with partners and no name typed: ask whose expense it is
     if (q && q.description && q.type === 'expense' && plist.length && !detectPartner(q.description, wsId)) {
       const order = viewPartner && viewPartner !== 'none' ? [...plist.filter((p) => p.id === viewPartner), ...plist.filter((p) => p.id !== viewPartner)] : plist;
-      ask.innerHTML = `<div class="confirm" style="margin-top:10px;gap:8px"><b>Whose expense is ${money(q.amount, { currency: wsCurrency(wsId) })} · ${esc(q.description)}?</b>
+      ask.innerHTML = `<div class="confirm" style="margin-top:10px;gap:8px"><b>Whose expense is ${money(q.amount, { currency: displayCurrency() })} · ${esc(q.description)}?</b>
         <div class="chips">${order.map((p) => `<button type="button" class="chip" data-ask="${p.id}" style="font-weight:600">${esc(p.name)}</button>`).join('')}<button type="button" class="chip" data-ask="none">Business</button><button type="button" class="btn ghost sm" data-ask="cancel">Cancel</button></div></div>`;
       ask.querySelectorAll('[data-ask]').forEach((b) => b.onclick = () => { const v = b.dataset.ask; if (v === 'cancel') { ask.innerHTML = ''; f.qaIn.focus(); return; } ask.querySelectorAll('button').forEach((x) => x.disabled = true); save(text, v); });
       ask.querySelector('[data-ask]').focus();

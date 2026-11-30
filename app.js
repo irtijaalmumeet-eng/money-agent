@@ -8,6 +8,15 @@ import { sb, state, onChange, loadAll, signIn, signUp, sendReset, updatePassword
 import { icon, toast, toastError, modal, busy, destroyCharts, confirmDialog } from './ui.js';
 import { esc, money, date, time, TYPE_LABEL, PAYMENT_METHODS, currencySymbol, CURRENCIES, getCurrency } from './fmt.js';
 import { dayKey, parseAmount } from './finance.js';
+import { rate } from './fx.js';
+/** Amounts are typed in the currency shown at the top. Convert to the profile's own currency (today's rate). */
+export function toProfileAmount(amount, wsId) {
+  const from = displayCurrency(), to = wsCurrency(wsId); amount = Number(amount);
+  if (from === to) return { amount, note: null, from };
+  const k = rate(from, to);
+  if (k == null) throw new Error(`No exchange rate for ${from} → ${to} right now. Set "Show in" to ${to} to type the amount in ${to}.`);
+  return { amount: Math.round(amount * k * 100) / 100, from, note: `Entered as ${money(amount, { currency: from })} (1 ${from} = ${new Intl.NumberFormat('it-IT', { maximumFractionDigits: 4 }).format(k)} ${to})` };
+}
 import { VIEWS } from './views.js';
 
 export const ui = { month: dayKey(new Date()).slice(0, 7), route: 'overview', switchWs: (id) => { setWs(id); syncWsSelect(); } };
@@ -192,11 +201,12 @@ export async function quickSave(text, partnerId = null, wsId = null) {
   const cat = guessCategory(q.description, q.type);
   const ws = writeWs(wsId); const partner = q.type === 'expense' && partnerId !== 'none' ? (partnersOf(ws).find((p) => p.id === partnerId) || detectPartner(q.description, ws)) : null;
   if (partner && (!partnerId || partnerId === 'none')) { const cleaned = q.description.replace(new RegExp('(^|\\s)' + partner.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)', 'i'), ' ').replace(/\s+/g, ' ').trim(); if (cleaned) q.description = cleaned; }
-  const row = { workspace_id: ws, partner_id: partner ? partner.id : null, type: q.type, amount: q.amount, description: q.description.slice(0, 200), occurred_at: new Date(), category_id: cat ? cat.id : null, source: 'manual' };
+  const cv = toProfileAmount(q.amount, ws);
+  const row = { workspace_id: ws, partner_id: partner ? partner.id : null, type: q.type, amount: cv.amount, description: q.description.slice(0, 200), occurred_at: new Date(), category_id: cat ? cat.id : null, source: 'manual', notes: cv.note };
   if (q.type === 'income') row.income_source_id = (await addSource(q.description.slice(0, 80))).id;
   await insertTransactions([row]);
-  const saved = state.txs.find((x) => x.description === row.description && Number(x.amount) === q.amount && x.workspace_id === row.workspace_id);
-  toast(`${q.type === 'income' ? 'Income' : 'Expense'} ${money(q.amount, { currency: wsCurrency(ws) })} · ${q.description}${cat ? ' · ' + cat.name : ''}${partner ? ' · on ' + partner.name : ''} · ${wsName(row.workspace_id)}`,
+  const saved = state.txs.find((x) => x.description === row.description && Number(x.amount) === cv.amount && x.workspace_id === row.workspace_id);
+  toast(`${q.type === 'income' ? 'Income' : 'Expense'} ${money(q.amount, { currency: cv.from })}${cv.note ? ` = ${money(cv.amount, { currency: wsCurrency(ws) })}` : ''} · ${q.description}${cat ? ' · ' + cat.name : ''}${partner ? ' · on ' + partner.name : ''} · ${wsName(row.workspace_id)}`,
     saved ? { action: { label: 'Undo', run: () => deleteTransaction(saved.id).then(() => toast('Removed')).catch(toastError) } } : {});
   return q;
 }
@@ -222,7 +232,7 @@ export function txForm(existing = null, preset = {}) {
   const body = `<form id="txf" novalidate style="display:grid;gap:14px">
       <div class="seg" id="tseg" style="justify-self:start">${[['expense', 'Expense'], ['income', 'Income']].map(([k, l]) => `<button type="button" data-t="${k}" class="${t.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${existing || preset.amount ? '' : `<label class="field">Amount and what for<input type="text" name="quick" autocomplete="off" placeholder="5300 Facebook ads" style="font-size:20px;font-weight:600;min-height:56px"></label>`}
-      <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="amtWrap"><span style="display:block">Amount (<span id="amtCur">${currencySymbol(wsCurrency(wsDefault))}</span>)</span><input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}" style="font-size:24px;font-weight:700;min-height:56px" placeholder="0"></label>
+      <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="amtWrap"><span style="display:block">Amount (<span id="amtCur">${currencySymbol(existing ? wsCurrency(wsDefault) : displayCurrency())}</span>)</span><input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}" style="font-size:24px;font-weight:700;min-height:56px" placeholder="0"></label>
       <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="descWrap"><span id="descLbl">${t.type === 'income' ? 'From (source)' : 'What for'}</span><input type="text" name="description" maxlength="200" required list="descList" autocomplete="off" value="${esc(t.description || '')}" placeholder="${t.type === 'income' ? 'e.g. Daraz order, client payment' : 'e.g. Facebook ads, courier, groceries'}"></label>
       ${existing ? `<div class="grid2">${dateFields}</div>` : ''}
       <div id="pChips"></div>
@@ -276,7 +286,7 @@ export function txForm(existing = null, preset = {}) {
       const dp = q && type === 'expense' ? detectPartner(q.description, f.workspace_id.value) : null; if (dp && (!partnerChosen || partnerId !== dp.id)) { partnerId = dp.id; partnerChosen = true; drawPartners(); }
       auto();
       ov.querySelector('#autoLine').textContent = q && q.description ? `${type === 'income' ? 'Income' : 'Expense'} ${money(q.amount, { currency: wsCurrency(f.workspace_id.value) })} · ${q.description} · ` + ov.querySelector('#autoLine').textContent : 'Type the amount, then what it was for. Start with + for income.'; };
-    f.description.oninput = auto; f.workspace_id.onchange = () => { drawPartners(); auto(); const ac = ov.querySelector('#amtCur'); if (ac) ac.textContent = currencySymbol(wsCurrency(f.workspace_id.value)); }; f.day.onchange = auto; f.time.onchange = auto;
+    f.description.oninput = auto; f.workspace_id.onchange = () => { drawPartners(); auto(); const ac = ov.querySelector('#amtCur'); if (ac && existing) ac.textContent = currencySymbol(wsCurrency(f.workspace_id.value)); }; f.day.onchange = auto; f.time.onchange = auto;
     f.category_id.onchange = () => { catTouched = true; auto(); };
     f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); ov.querySelector('#txSave').click(); } });
     setTimeout(() => (f.quick || f.amount).focus(), 40); if (f.quick) f.quick.oninput();
@@ -290,7 +300,9 @@ export function txForm(existing = null, preset = {}) {
       if (type === 'expense' && partnersOf(v.workspace_id).length && !partnerChosen) errs.push('Choose whose expense this is (a partner or Business).');
       if (errs.length) { const b = ov.querySelector('#txErr'); b.hidden = false; b.textContent = errs.join(' '); return; }
       const isIE = type === 'income' || type === 'expense';
-      const row = { workspace_id: v.workspace_id, partner_id: type === 'expense' ? partnerId : null, type, amount: v.amount, description: v.description.trim(), occurred_at: when,
+      let amt = v.amount;
+      if (!existing) { const cv = toProfileAmount(v.amount, v.workspace_id); amt = cv.amount; if (cv.note) v.notes = v.notes ? `${v.notes}\n${cv.note}` : cv.note; }
+      const row = { workspace_id: v.workspace_id, partner_id: type === 'expense' ? partnerId : null, type, amount: amt, description: v.description.trim(), occurred_at: when,
         category_id: isIE ? (v.category_id || (guessCategory(v.description, type) || {}).id || null) : null,
         payment_method: v.payment_method || null, notes: v.notes || null, source: existing ? existing.source : (t.source || 'manual') };
       if (type === 'income') row.income_source_id = (await addSource(v.description.trim().slice(0, 80))).id;
