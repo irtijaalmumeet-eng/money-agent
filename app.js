@@ -202,19 +202,21 @@ export function txForm(existing = null, preset = {}) {
   const dayVal = dayKey(d), timeVal = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const wsDefault = t.workspace_id && !isShared(t.workspace_id) ? t.workspace_id : writeWs();
   const pastDescs = [...new Set(state.txs.filter((x) => !isShared(x.workspace_id)).map((x) => x.description))].slice(0, 200);
+  const dateFields = `<label class="field">Date<input type="date" name="day" value="${dayVal}" required></label>
+          <label class="field">Time<input type="time" name="time" value="${timeVal}"></label>`;
   const body = `<form id="txf" novalidate style="display:grid;gap:14px">
       <div class="seg" id="tseg" style="justify-self:start">${[['expense', 'Expense'], ['income', 'Income']].map(([k, l]) => `<button type="button" data-t="${k}" class="${t.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${existing || preset.amount ? '' : `<label class="field">Amount and what for<input type="text" name="quick" autocomplete="off" placeholder="5300 Facebook ads" style="font-size:20px;font-weight:600;min-height:56px"></label>`}
       <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="amtWrap"><span style="display:block">Amount (<span id="amtCur">${currencySymbol(wsCurrency(wsDefault))}</span>)</span><input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}" style="font-size:24px;font-weight:700;min-height:56px" placeholder="0"></label>
       <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="descWrap"><span id="descLbl">${t.type === 'income' ? 'From (source)' : 'What for'}</span><input type="text" name="description" maxlength="200" required list="descList" autocomplete="off" value="${esc(t.description || '')}" placeholder="${t.type === 'income' ? 'e.g. Daraz order, client payment' : 'e.g. Facebook ads, courier, groceries'}"></label>
+      ${existing ? `<div class="grid2">${dateFields}</div>` : ''}
       <div id="pChips"></div>
       <p class="note" id="autoLine" style="margin:-4px 0 0"></p>
       <details id="more" ${existing ? 'open' : ''}><summary class="small" style="cursor:pointer;font-weight:600;color:var(--ink-2)">More details (optional)</summary>
         <div class="grid2" style="margin-top:12px">
           <label class="field">Profile<select name="workspace_id">${ownWs().map((w) => `<option value="${w.id}" ${w.id === wsDefault ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
           <label class="field" id="catWrap">Category<select name="category_id"></select></label>
-          <label class="field">Date<input type="date" name="day" value="${dayVal}"></label>
-          <label class="field">Time<input type="time" name="time" value="${timeVal}"></label>
+          ${existing ? '' : dateFields}
           <label class="field">Payment method<input type="text" name="payment_method" list="payList" maxlength="40" value="${esc(t.payment_method || '')}" placeholder="Card, Cash, bKash…"></label>
           <label class="field">Type<select name="xtype">${Object.entries(TYPE_LABEL).map(([k, l]) => `<option value="${k}" ${t.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label class="field" style="grid-column:1/-1">Notes<textarea name="notes" maxlength="1000">${esc(t.notes || '')}</textarea></label>
