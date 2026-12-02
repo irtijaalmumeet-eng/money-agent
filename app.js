@@ -1,5 +1,5 @@
 // App shell: authentication, sidebar navigation, routing, shared transaction form.
-import { onAlert, setViewCurrency } from './store.js';
+import { onAlert, setViewCurrency, addProof, removeProof, proofUrl, PROOF_TYPES } from './store.js';
 import { V, ownWs, isShared, readOnly, wsName, setWs, writeWs, findCategory, partnersOf, partnerName, addPartner, wsCurrency, displayCurrency, updateWorkspace, refreshRates } from './store.js';
 import { setCurrency } from './fmt.js';
 import { ADMIN_EMAILS } from './config.js';
@@ -210,6 +210,32 @@ export async function quickSave(text, partnerId = null, wsId = null) {
     saved ? { action: { label: 'Undo', run: () => deleteTransaction(saved.id).then(() => toast('Removed')).catch(toastError) } } : {});
   return q;
 }
+/** Payment proof files on an entry: list, view, add, remove (saved immediately, no need to press Save). */
+function bindProofs(ov, txId) {
+  const list = ov.querySelector('#proofList'), inp = ov.querySelector('#proofIn'), err = ov.querySelector('#proofErr'), btn = ov.querySelector('#proofBtnTxt');
+  const kb = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  const draw = () => {
+    const files = state.txs.find((t) => t.id === txId)?.attachments || [];
+    list.innerHTML = files.length ? files.map((a, i) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 8px;border:1px solid var(--line, rgba(127,127,127,.25));border-radius:10px">
+        <span data-th="${i}" style="width:40px;height:40px;flex:none;border-radius:8px;display:grid;place-items:center;overflow:hidden;background:rgba(127,127,127,.12);font-size:11px;font-weight:700">${a.type === 'application/pdf' ? 'PDF' : icon('clip', 16)}</span>
+        <span style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</b><span class="note">${kb(a.size)} · ${date(a.at)}</span></span>
+        <button type="button" class="btn sm" data-open="${i}">View</button><button type="button" class="btn sm" data-rm="${i}" aria-label="Remove ${esc(a.name)}">${icon('trash', 15)}</button></div>`).join('')
+      : '<span class="note">No proof added yet.</span>';
+    files.forEach((a, i) => { if (a.type.startsWith('image/')) proofUrl(a.path).then((u) => { const th = list.querySelector(`[data-th="${i}"]`); if (th) th.innerHTML = `<img src="${u}" alt="" style="width:100%;height:100%;object-fit:cover">`; }).catch(() => {}); });
+    list.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { const a = files[+b.dataset.open]; const w = window.open('', '_blank');
+      proofUrl(a.path).then((u) => { if (w) w.location.href = u; else location.href = u; }).catch((e) => { if (w) w.close(); toastError(e); }); });
+    list.querySelectorAll('[data-rm]').forEach((b) => b.onclick = async () => {
+      if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Remove?'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.innerHTML = icon('trash', 15); } }, 3000); return; }
+      b.disabled = true; try { await removeProof(txId, files[+b.dataset.rm].path); toast('Proof removed'); draw(); } catch (e) { b.disabled = false; toastError(e); } });
+  };
+  inp.onchange = async () => {
+    const picked = [...inp.files]; inp.value = ''; if (!picked.length) return; err.hidden = true; let ok = 0; const bad = [];
+    for (let i = 0; i < picked.length; i++) { btn.textContent = `Uploading ${i + 1}/${picked.length}…`; try { await addProof(txId, picked[i]); ok++; draw(); } catch (e) { bad.push(e.message); } }
+    btn.textContent = 'Add file'; if (ok) toast(ok === 1 ? 'Payment proof added' : `${ok} files added`);
+    if (bad.length) { err.hidden = false; err.textContent = bad.join(' '); }
+  };
+  draw();
+}
 export function guessCategory(desc, type) {
   const kind = type === 'income' ? 'income' : 'expense'; const d = String(desc || '').trim().toLowerCase(); if (!d) return null;
   const past = state.txs.find((x) => x.type === type && x.category_id && x.description.trim().toLowerCase() === d && state.catMap.get(x.category_id)?.user_id === state.user.id);
@@ -234,7 +260,11 @@ export function txForm(existing = null, preset = {}) {
       ${existing || preset.amount ? '' : `<label class="field">Amount and what for<input type="text" name="quick" autocomplete="off" placeholder="5300 Facebook ads" style="font-size:20px;font-weight:600;min-height:56px"></label>`}
       <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="amtWrap"><span style="display:block">Amount (<span id="amtCur">${currencySymbol(existing ? wsCurrency(wsDefault) : displayCurrency())}</span>)</span><input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" required value="${t.amount ?? ''}" style="font-size:24px;font-weight:700;min-height:56px" placeholder="0"></label>
       <label class="field" ${existing || preset.amount ? '' : 'hidden'} id="descWrap"><span id="descLbl">${t.type === 'income' ? 'From (source)' : 'What for'}</span><input type="text" name="description" maxlength="200" required list="descList" autocomplete="off" value="${esc(t.description || '')}" placeholder="${t.type === 'income' ? 'e.g. Daraz order, client payment' : 'e.g. Facebook ads, courier, groceries'}"></label>
-      ${existing ? `<div class="grid2">${dateFields}</div>` : ''}
+      ${existing ? `<div class="grid2">${dateFields}</div>
+      <div class="field" id="proofBox"><span style="display:flex;align-items:center;justify-content:flex-start;gap:6px;flex-wrap:wrap">${icon('clip', 16)} <b>Payment proof</b> <span class="note">(photo or PDF, up to 10 MB each)</span></span>
+        <div id="proofList" style="display:grid;gap:6px;margin:6px 0"></div>
+        <label class="btn sm" style="justify-self:start;cursor:pointer">${icon('upload', 16)}<span id="proofBtnTxt">Add file</span><input type="file" id="proofIn" accept="${PROOF_TYPES.join(',')},.pdf,.heic" multiple hidden></label>
+        <div class="note" id="proofErr" style="color:var(--neg)" hidden></div></div>` : ''}
       <div id="pChips"></div>
       <p class="note" id="autoLine" style="margin:-4px 0 0"></p>
       <details id="more" ${existing ? 'open' : ''}><summary class="small" style="cursor:pointer;font-weight:600;color:var(--ink-2)">More details (optional)</summary>
@@ -290,6 +320,7 @@ export function txForm(existing = null, preset = {}) {
     f.category_id.onchange = () => { catTouched = true; auto(); };
     f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); ov.querySelector('#txSave').click(); } });
     setTimeout(() => (f.quick || f.amount).focus(), 40); if (f.quick) f.quick.oninput();
+    if (existing) bindProofs(ov, existing.id);
     ov.querySelector('#txSave').onclick = (e) => busy(e.currentTarget, async () => {
       const v = Object.fromEntries(new FormData(f).entries());
       const when = new Date(`${v.day || dayKey(new Date())}T${v.time || '12:00'}`);

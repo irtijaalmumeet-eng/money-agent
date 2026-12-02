@@ -316,6 +316,37 @@ export async function updateTransaction(id, t) {
   const row = cleanTx(t); delete row.source;
   check(await sb.from('transactions').update(row).eq('id', id)); await reload('transactions'); queueAlertCheck(row.workspace_id, row.occurred_at);
 }
+// ---------------- Payment proof (files on an expense) ----------------
+export const PROOF_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/gif', 'application/pdf'];
+export const PROOF_MAX = 10 * 1024 * 1024;
+const txById = (id) => state.txs.find((t) => t.id === id);
+async function setAttachments(id, list) {
+  check(await sb.from('transactions').update({ attachments: list }).eq('id', id));
+  const t = txById(id); if (t) t.attachments = list; emit();
+}
+/** Upload one file (photo or PDF) as payment proof for an entry you own. */
+export async function addProof(txId, file) {
+  const t = txById(txId); if (!t) throw new Error('Entry not found.');
+  const type = file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : '');
+  if (!PROOF_TYPES.includes(type)) throw new Error(`${file.name}: only photos (JPG, PNG, WEBP, HEIC) and PDF files can be added.`);
+  if (file.size > PROOF_MAX) throw new Error(`${file.name} is larger than 10 MB.`);
+  const safe = file.name.normalize('NFKD').replace(/[^\w.\-]+/g, '_').slice(-80) || 'file';
+  const path = `${state.user.id}/${txId}/${Date.now()}-${safe}`;
+  const up = await sb.storage.from('proofs').upload(path, file, { contentType: type, upsert: false });
+  if (up.error) throw new Error(up.error.message || 'Upload failed.');
+  const list = [...(t.attachments || []), { path, name: file.name.slice(0, 120), type, size: file.size, at: new Date().toISOString() }];
+  try { await setAttachments(txId, list); } catch (e) { await sb.storage.from('proofs').remove([path]); throw e; }
+}
+export async function removeProof(txId, path) {
+  const t = txById(txId); if (!t) return;
+  await setAttachments(txId, (t.attachments || []).filter((a) => a.path !== path));
+  await sb.storage.from('proofs').remove([path]);
+}
+/** A private link to view a proof file, valid for 10 minutes. */
+export async function proofUrl(path) {
+  const { data, error } = await sb.storage.from('proofs').createSignedUrl(path, 600);
+  if (error || !data?.signedUrl) throw new Error(error?.message || 'Could not open the file.'); return data.signedUrl;
+}
 export async function deleteTransaction(id) { check(await sb.from('transactions').delete().eq('id', id)); await reload('transactions'); }
 export async function restoreTransaction(t) {
   const { id, user_id, created_at, updated_at, income_source_name, ...rest } = t;

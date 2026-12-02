@@ -77,7 +77,7 @@ function txRows(rows, { group = true, actions = true } = {}) {
     const cls = t.type === 'income' ? 'pos' : t.type === 'expense' ? 'neg' : '';
     html += `<tr data-id="${t.id}">
       <td class="hide-m small mute" style="white-space:nowrap">${date(t.occurred_at)}<br>${time(t.occurred_at)}</td>
-      <td><div class="desc">${esc(t.description)}${t.partner_id ? ` <span class="badge" style="background:var(--brand-soft);color:var(--ink)">${esc(partnerName(t.partner_id))}</span>` : ''}<small>${esc([catName(t.category_id) || (t.type === 'income' || t.type === 'expense' ? 'No category' : TYPE_LABEL[t.type]), state.ws === 'all' ? wsName(t.workspace_id) : '', t.payment_method, t.income_source_name, t.notes].filter(Boolean).join(' · '))}</small></div></td>
+      <td><div class="desc">${esc(t.description)}${t.attachments?.length ? ` <span class="badge" title="${t.attachments.length} payment proof file${t.attachments.length > 1 ? 's' : ''}" style="padding:1px 6px;display:inline-flex;align-items:center;gap:2px;vertical-align:middle">${icon('clip')}${t.attachments.length > 1 ? t.attachments.length : ''}</span>` : ''}${t.partner_id ? ` <span class="badge" style="background:var(--brand-soft);color:var(--ink)">${esc(partnerName(t.partner_id))}</span>` : ''}<small>${esc([catName(t.category_id) || (t.type === 'income' || t.type === 'expense' ? 'No category' : TYPE_LABEL[t.type]), state.ws === 'all' ? wsName(t.workspace_id) : '', t.payment_method, t.income_source_name, t.notes].filter(Boolean).join(' · '))}</small></div></td>
       <td class="hide-m">${esc(catName(t.category_id) || '—')}</td>
       <td class="hide-m small">${esc(t.payment_method || '—')}</td>
       <td class="hide-m"><span class="badge ${t.type === 'income' ? 'income' : t.type === 'expense' ? 'expense' : ''}">${TYPE_LABEL[t.type]}</span>${t.source !== 'manual' ? ` <span class="badge">${SOURCE_LABEL[t.source] || t.source}</span>` : ''}</td>
@@ -211,7 +211,7 @@ function overview(page, u) {
   const ppf = F.portfolio(V().invs, V().invTxs, V().prices, M.prevAsOf);
   const prevHasVal = ppf.count && ppf.missingPrices < ppf.count;
   const alerts = budgetRows(M.ym).filter((x) => x.status === 'over' || x.status === 'warning');
-  const recent = V().txs.slice(0, 8);
+  const recent = V().txs.filter((t) => F.inRange(t, M.from, M.to)).slice(0, 8);
   const hasAny = V().txs.length || V().invs.length;
   page.innerHTML = `${head(`${esc(wsLabel())} · ${M.label}`, M.isCurrent ? `Your money at a glance — ${dateLong(today())}` : `Figures for ${M.label}; balances as of ${date(M.to)}`)}
     ${fxNote()}
@@ -240,8 +240,8 @@ function overview(page, u) {
         <div class="mini" style="margin-top:14px"><div><span>Savings rate</span><b>${s.savingsRate == null ? '—' : plainPct(s.savingsRate)}</b></div><div><span>Avg. daily spend</span><b>${money(s.avgDailyExpense)}</b></div></div>
       </div>
     </div>
-    <div class="card"><div class="card-head"><h2>Recent transactions</h2><a class="btn sm" href="#transactions">See all</a></div>
-      ${recent.length ? txRows(recent, { group: false }) : empty('No transactions yet', 'Add one with the box at the top.')}</div>`;
+    <div class="card"><div class="card-head"><div><h2>Recent transactions</h2><p>${esc(M.label)}</p></div><a class="btn sm" href="#transactions">See all</a></div>
+      ${recent.length ? txRows(recent, { group: false }) : empty(`No transactions in ${M.label}`, 'Add one with the box at the top, or pick another month at the top.')}</div>`;
   quickAdd(page.querySelector('#qaBox')); bindTxTable(page);
   page.querySelectorAll('[data-ws]').forEach((tr) => tr.onclick = (e) => { if (e.target.closest('[data-intotal]')) return; appUi.switchWs(tr.dataset.ws); });
   page.querySelectorAll('[data-intotal] input').forEach((cb) => cb.onchange = async () => { const id = cb.closest('[data-intotal]').dataset.intotal; cb.disabled = true;
@@ -278,8 +278,8 @@ export { wsSelect };
 
 // ================= TRANSACTIONS =================
 const txFilter = { from: null, to: null, type: '', cat: '', pay: '', q: '', partner: '', limit: 200 };
-function transactions(page) {
-  if (!txFilter.from) { const M = monthCtx(today().slice(0, 7)); txFilter.from = M.from; txFilter.to = M.to; }
+function transactions(page, u) {
+  { const M = periodCtx(u); const k = M.from + '|' + M.to; if (txFilter.sync !== k) { txFilter.sync = k; txFilter.from = M.from; txFilter.to = M.to; } } // follow the month/dates picked at the top
   const f = txFilter;
   let rows = V().txs.filter((t) => { const k = F.dayKey(t.occurred_at); return (!f.from || k >= f.from) && (!f.to || k <= f.to); });
   if (f.type) rows = rows.filter((t) => t.type === f.type);
