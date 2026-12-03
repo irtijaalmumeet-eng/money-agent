@@ -112,7 +112,9 @@ function shell() {
   const m = root.querySelector('#month'), mt = root.querySelector('#monthTo'); m.value = ui.month; mt.value = ui.monthTo || ui.month;
   const setRange = () => { const ok = (v) => /^\d{4}-\d{2}$/.test(v); if (!ok(m.value)) return; let a = m.value, b = ok(mt.value) ? mt.value : a; if (b < a) [a, b] = [b, a];
     m.value = a; mt.value = b; ui.month = a; ui.monthTo = b === a ? null : b; render(); };
-  m.onchange = () => { if (!ui.monthTo) mt.value = m.value; setRange(); }; mt.onchange = setRange;
+  // iPhone/Android pickers may only send "input" while the wheel moves: react to both, once the value settles.
+  const live = (el, fn) => { let t, last = el.value; const go = () => { clearTimeout(t); t = setTimeout(() => { if (el.value !== last) { last = el.value; fn(); } }, 350); }; el.addEventListener('input', go); el.addEventListener('change', go); el.addEventListener('blur', go); };
+  live(m, () => { if (!ui.monthTo) mt.value = m.value; setRange(); }); live(mt, setRange);
   // exact dates
   const pm = root.querySelector('#perMode'), df = root.querySelector('#dFrom'), dt = root.querySelector('#dTo');
   const showMode = () => { const d = !!ui.dateFrom; pm.value = d ? 'd' : 'm'; root.querySelector('#pmM').style.display = d ? 'none' : 'flex'; root.querySelector('#pmD').style.display = d ? 'flex' : 'none'; if (d) { df.value = ui.dateFrom; dt.value = ui.dateTo; } };
@@ -123,7 +125,7 @@ function shell() {
     showMode(); render(); };
   const setDates = () => { const ok = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v); if (!ok(df.value)) return; let a = df.value, b = ok(dt.value) ? dt.value : a; if (b < a) [a, b] = [b, a];
     df.value = a; dt.value = b; ui.dateFrom = a; ui.dateTo = b; render(); };
-  df.onchange = setDates; dt.onchange = setDates; showMode();
+  live(df, setDates); live(dt, setDates); showMode();
 }
 
 function syncWsSelect() {
@@ -141,7 +143,7 @@ export function render() {
   document.body.classList.toggle('ro', readOnly());
   syncWsSelect(); { const cs = document.getElementById("curSel"); if (cs) { cs.value = getCurrency(); cs.disabled = false; cs.title = "Show amounts in this currency, converted at today's rate"; } const cl = document.getElementById('curLbl'); if (cl) cl.textContent = 'Show in'; }
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.r === r));
-  document.getElementById('monthWrap').hidden = !['overview', 'income', 'expenses', 'budgets'].includes(r);
+  document.getElementById('monthWrap').hidden = !['overview', 'transactions', 'income', 'expenses', 'budgets'].includes(r);
   document.title = `${NAV.find((n) => n[0] === r)[1]} · My Money Agent`;
   destroyCharts();
   const page = document.getElementById('page');
