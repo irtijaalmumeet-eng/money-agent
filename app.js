@@ -115,7 +115,7 @@ function shell() {
   // iPhone/Android pickers may only send "input" while the wheel moves: react to both, once the value settles.
   // Compare with what the page is really showing (not the box's previous value), so no pick is ever ignored.
   const live = (el, fn, applied) => { let t; const go = () => { clearTimeout(t); t = setTimeout(() => { if (el.value && el.value !== applied()) fn(); }, 300); }; el.addEventListener('input', go); el.addEventListener('change', go); el.addEventListener('blur', go); };
-  live(m, () => { if (!ui.monthTo) mt.value = m.value; setRange(); }, () => ui.month); live(mt, setRange, () => ui.monthTo || ui.month);
+  live(m, setRange, () => ui.month); /* each box keeps its own month */ live(mt, setRange, () => ui.monthTo || ui.month);
   // exact dates
   const pm = root.querySelector('#perMode'), df = root.querySelector('#dFrom'), dt = root.querySelector('#dTo');
   const showMode = () => { const d = !!ui.dateFrom; pm.value = d ? 'd' : 'm'; root.querySelector('#pmM').style.display = d ? 'none' : 'flex'; root.querySelector('#pmD').style.display = d ? 'flex' : 'none'; if (d) { df.value = ui.dateFrom; dt.value = ui.dateTo; } };
