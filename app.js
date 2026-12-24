@@ -361,6 +361,36 @@ async function start() {
   root.innerHTML = '<div class="loading"><div class="spinner" role="status" aria-label="Loading your data"></div></div>';
   try { await loadAll(); } catch (e) { authScreen('signin', 'Error: ' + e.message); return; }
   shell(); route();
+  oneTimeMoveDecToNov().catch((e) => toastError(e));
+}
+/** One-time request (24 Dec 2026): move December 2026 expenses of "Adx Mumeet And Ridoy expenses" to November.
+ *  Asks first; nothing changes unless you tap Yes. Same day and time (31 Dec → 30 Nov). Undo available. */
+async function oneTimeMoveDecToNov() {
+  const KEY = 'mma-move-dec-nov-2026';
+  try { if (localStorage.getItem(KEY)) return; } catch (e) { return; }
+  if (new Date() > new Date('2027-01-31')) return;
+  const ws = state.workspaces.find((w) => w.user_id === state.user.id && w.name.trim().toLowerCase() === 'adx mumeet and ridoy expenses'); if (!ws) return;
+  const CUTOFF = '2026-12-24T14:00:00Z'; // only entries that existed when this was asked for
+  const list = state.txs.filter((t) => t.workspace_id === ws.id && t.type === 'expense' && dayKey(new Date(t.occurred_at)).startsWith('2026-12') && (!t.created_at || t.created_at <= CUTOFF));
+  if (!list.length) { try { localStorage.setItem(KEY, 'nothing'); } catch (e) {} return; }
+  const total = list.reduce((a, t) => a + Number(t.amount), 0);
+  const ok = await confirmDialog('Move December expenses to November?', `${list.length} expense${list.length > 1 ? 's' : ''} in "${ws.name}" dated December 2026 (total ${money(total, { currency: wsCurrency(ws.id) })}) will move to November 2026, keeping the same day and time (31 December becomes 30 November). Income and other profiles are not touched. You can undo right after.`, 'Move to November', false);
+  if (!ok) { try { localStorage.setItem(KEY, 'declined'); } catch (e) {} toast('Nothing was moved.'); return; }
+  const backup = list.map((t) => [t.id, t.occurred_at]);
+  try { localStorage.setItem(KEY + '-backup', JSON.stringify(backup)); } catch (e) {}
+  toast(`Moving ${list.length} expenses…`); let moved = 0; const failed = [];
+  {
+    for (const t of list) {
+      const d = new Date(t.occurred_at); const n = new Date(2026, 10, Math.min(d.getDate(), 30), d.getHours(), d.getMinutes(), d.getSeconds());
+      const { error } = await sb.from('transactions').update({ occurred_at: n.toISOString() }).eq('id', t.id);
+      if (error) failed.push(t.description); else moved++;
+    }
+  }
+  try { localStorage.setItem(KEY, 'done'); } catch (e) {}
+  await loadAll();
+  toast(`Moved ${moved} expense${moved === 1 ? '' : 's'} to November${failed.length ? ` (${failed.length} could not be moved)` : ''}.`, { action: { label: 'Undo', run: async () => {
+    for (const [id, at] of backup) await sb.from('transactions').update({ occurred_at: at }).eq('id', id);
+    await loadAll(); toast('Undone: the expenses are back in December.'); } }, ms: 20000 });
 }
 onChange(() => { if (ui.route !== 'assistant') render(); }); // the chat keeps its own state
 onAlert(({ wsId, sent, emails }) => { for (const a of sent) toast(a.ok ? `${a.level === 'reached' ? '🚨 Limit reached' : '⚠️ ' + a.pct + '% of limit'} · ${a.label} · ${wsName(wsId)} — email sent to ${(emails || []).join(', ')}` : `Alert for ${a.label} could not be emailed: ${a.error}`, { error: !a.ok, ms: 9000 }); });
